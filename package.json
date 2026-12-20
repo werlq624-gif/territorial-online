@@ -1,0 +1,18 @@
+{
+  "name": "territorial-arena-online",
+  "version": "1.0.0",
+  "description": "Gerçek Dünya Haritalı Çok Oyunculu Territorial.io Strateji Oyunu (Render Web Service Uyumlu)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "socket.io": "^4.8.1",
+    "topojson-client": "^3.1.0",
+    "world-atlas": "^2.0.2"
+  }
+}
