@@ -6,7 +6,7 @@
     <title>Territorial Arena Online | Gerçek Dünya Haritası</title>
     <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
-    <!-- Socket.IO İstemcisi (server.js üzerinden otomatik sunulur) -->
+    <!-- Socket.IO İstemcisi (server.js üzerinden sunulur) -->
     <script src="/socket.io/socket.io.js"></script>
     <!-- Fontlar: Inter & JetBrains Mono -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -58,8 +58,8 @@
         input[type="range"].send-slider::-webkit-slider-thumb {
             -webkit-appearance: none;
             appearance: none;
-            width: 22px;
-            height: 22px;
+            width: 20px;
+            height: 20px;
             border-radius: 50%;
             background: #f59e0b;
             border: 2px solid #ffffff;
@@ -67,13 +67,41 @@
             box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55);
         }
         input[type="range"].send-slider::-moz-range-thumb {
-            width: 22px;
-            height: 22px;
+            width: 20px;
+            height: 20px;
             border-radius: 50%;
             background: #f59e0b;
             border: 2px solid #ffffff;
             cursor: pointer;
             box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55);
+        }
+        input[type="range"].agg-slider {
+            -webkit-appearance: none;
+            appearance: none;
+            height: 8px;
+            border-radius: 999px;
+            background: linear-gradient(90deg, #10b981 0%, #3b82f6 35%, #f59e0b 65%, #ef4444 100%);
+            outline: none;
+        }
+        input[type="range"].agg-slider::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 18px;
+            height: 18px;
+            border-radius: 50%;
+            background: #ffffff;
+            border: 2px solid #0f172a;
+            cursor: pointer;
+            box-shadow: 0 2px 6px rgba(0, 0, 0, 0.6);
+        }
+        input[type="range"].agg-slider::-moz-range-thumb {
+            width: 18px;
+            height: 18px;
+            border-radius: 50%;
+            background: #ffffff;
+            border: 2px solid #0f172a;
+            cursor: pointer;
+            box-shadow: 0 2px 6px rgba(0, 0, 0, 0.6);
         }
     </style>
 </head>
@@ -89,14 +117,14 @@
     <div id="loading-overlay" class="fixed inset-0 z-50 bg-[#09111c] flex items-center justify-center p-4">
         <div class="hud-panel rounded-xl px-6 py-5 w-full max-w-sm text-center space-y-3 shadow-2xl">
             <div id="loading-spinner" class="mx-auto w-8 h-8 rounded-full border-2 border-slate-700 border-t-amber-500 animate-spin"></div>
-            <div id="loading-title" class="text-sm font-bold text-white">Sunucuya Bağlanılıyor...</div>
+            <div id="loading-title" class="text-sm font-bold text-white">WebSocket Bağlantısı Kuruluyor...</div>
             <p id="loading-sub" class="text-xs text-slate-400">1200×650 gerçek dünya haritası alınıyor.</p>
         </div>
     </div>
 
     <!-- 1. GİRİŞ EKRANI (AD, RENK, HIZLI OYNA / ÖZEL ODA) -->
-    <div id="entry-modal" class="hidden fixed inset-0 z-40 bg-[#09111c]/75 flex items-center justify-center p-4">
-        <div class="hud-panel rounded-xl p-5 sm:p-6 w-full max-w-md shadow-2xl space-y-4">
+    <div id="entry-modal" class="hidden fixed inset-0 z-40 bg-[#09111c]/75 flex items-center justify-center p-4 overflow-y-auto">
+        <div class="hud-panel rounded-xl p-5 sm:p-6 w-full max-w-md shadow-2xl space-y-4 my-auto">
             <div class="flex items-center justify-between border-b border-slate-700/70 pb-3">
                 <div>
                     <h1 class="text-lg font-extrabold tracking-tight text-white">TERRITORIAL ARENA</h1>
@@ -104,7 +132,7 @@
                 </div>
                 <span class="flex items-center gap-1.5 font-mono-num text-[11px] px-2.5 py-1 rounded bg-slate-800 border border-slate-700 text-emerald-400">
                     <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
-                    ONLINE
+                    WS
                 </span>
             </div>
 
@@ -127,7 +155,23 @@
 
             <!-- Özel Oda Kur / Kodla Katıl -->
             <div class="pt-2 border-t border-slate-700/70 space-y-2.5">
-                <div class="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Arkadaşlarınla Özel Oda</div>
+                <div class="flex items-center justify-between">
+                    <span class="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Özel Oda Kur &amp; Bot Ayarı</span>
+                    <span id="entry-agg-badge" class="font-mono-num text-[11px] font-bold text-amber-400">%50 Dengeli</span>
+                </div>
+
+                <!-- Oda kurmadan önce hızlı bot saldırganlığı ön seçimi -->
+                <div class="bg-[#0c121b]/85 border border-slate-800 rounded-lg p-2.5 space-y-2">
+                    <div class="grid grid-cols-5 gap-1">
+                        <button type="button" data-entry-agg="0" class="entry-agg-btn py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-slate-300 transition">Pasif</button>
+                        <button type="button" data-entry-agg="25" class="entry-agg-btn py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-slate-300 transition">Sakin</button>
+                        <button type="button" data-entry-agg="50" class="entry-agg-btn py-1 rounded bg-amber-500 text-slate-950 border border-amber-400 text-[10px] font-extrabold transition">Dengeli</button>
+                        <button type="button" data-entry-agg="80" class="entry-agg-btn py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-slate-300 transition">Agresif</button>
+                        <button type="button" data-entry-agg="100" class="entry-agg-btn py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-slate-300 transition">Kaos</button>
+                    </div>
+                    <input id="entry-agg-slider" type="range" min="0" max="100" step="1" value="50" class="agg-slider w-full">
+                </div>
+
                 <button id="btn-create-room" type="button" class="w-full py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white font-bold text-xs transition">
                     Özel Oda Kur
                 </button>
@@ -138,16 +182,12 @@
                     </button>
                 </div>
             </div>
-
-            <div class="text-[11px] text-slate-400 leading-relaxed bg-[#0c121b]/80 border border-slate-800 rounded-lg p-2.5">
-                <span class="text-slate-200 font-semibold">Kontroller:</span> Boş veya kendi toprağına tıkla (yayıl), komşuya tıkla (saldır), denize tıkla (nakil teknesi), sürükle (gez), tekerlek (yakınlaştır).
-            </div>
         </div>
     </div>
 
     <!-- 2. ODA BEKLEME LOBİSİ -->
-    <div id="room-lobby-modal" class="hidden fixed inset-0 z-40 bg-[#09111c]/80 flex items-center justify-center p-4">
-        <div class="hud-panel rounded-xl p-5 sm:p-6 w-full max-w-md shadow-2xl space-y-4">
+    <div id="room-lobby-modal" class="hidden fixed inset-0 z-40 bg-[#09111c]/80 flex items-center justify-center p-4 overflow-y-auto">
+        <div class="hud-panel rounded-xl p-5 sm:p-6 w-full max-w-md shadow-2xl space-y-4 my-auto">
             <div class="flex items-start justify-between gap-3 border-b border-slate-700/70 pb-3">
                 <div>
                     <div class="flex items-center gap-2">
@@ -173,10 +213,10 @@
                     <span>Odadaki Oyuncular</span>
                     <span id="lobby-player-count" class="font-mono-num text-slate-400">0</span>
                 </div>
-                <div id="lobby-players-list" class="max-h-48 overflow-y-auto space-y-1.5 pr-1"></div>
+                <div id="lobby-players-list" class="max-h-36 overflow-y-auto space-y-1.5 pr-1"></div>
             </div>
 
-            <!-- Bot Sayısı (Yalnızca Oda Kurucusu Değiştirebilir) -->
+            <!-- Bot Ülke Sayısı -->
             <div class="flex items-center justify-between gap-3 bg-[#0c121b]/80 border border-slate-800 rounded-lg px-3 py-2 text-xs">
                 <span class="text-slate-300 font-semibold">Dünya Bot Ülke Sayısı</span>
                 <select id="lobby-bot-select" class="px-2.5 py-1 rounded bg-slate-800 border border-slate-700 text-xs text-white font-semibold focus:outline-none">
@@ -186,7 +226,30 @@
                 </select>
             </div>
 
-            <!-- Başlat Butonu (Host) / Bekleme Mesajı -->
+            <!-- Bot Saldırganlığı Kontrolü (Lobide Canlı Senkron) -->
+            <div class="bg-[#0c121b]/85 border border-slate-800 rounded-lg p-3 space-y-2.5">
+                <div class="flex items-center justify-between text-xs">
+                    <span class="font-bold text-slate-200">Bot Saldırganlığı</span>
+                    <span id="lobby-agg-value" class="font-mono-num text-xs font-extrabold text-amber-400">%50 • Dengeli</span>
+                </div>
+
+                <div class="grid grid-cols-5 gap-1">
+                    <button type="button" data-lobby-agg="0" class="lobby-agg-btn py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-slate-200 transition">Pasif<br><span class="font-mono-num text-[9px] opacity-75">0%</span></button>
+                    <button type="button" data-lobby-agg="25" class="lobby-agg-btn py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-slate-200 transition">Sakin<br><span class="font-mono-num text-[9px] opacity-75">25%</span></button>
+                    <button type="button" data-lobby-agg="50" class="lobby-agg-btn py-1.5 rounded-md bg-amber-500 text-slate-950 border border-amber-400 text-[10px] font-extrabold transition">Dengeli<br><span class="font-mono-num text-[9px] opacity-80">50%</span></button>
+                    <button type="button" data-lobby-agg="80" class="lobby-agg-btn py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-slate-200 transition">Agresif<br><span class="font-mono-num text-[9px] opacity-75">80%</span></button>
+                    <button type="button" data-lobby-agg="100" class="lobby-agg-btn py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-slate-200 transition">Kaos<br><span class="font-mono-num text-[9px] opacity-75">100%</span></button>
+                </div>
+
+                <div class="flex items-center gap-2">
+                    <span class="font-mono-num text-[10px] text-slate-400">0%</span>
+                    <input id="lobby-agg-slider" type="range" min="0" max="100" step="1" value="50" class="agg-slider flex-1">
+                    <span class="font-mono-num text-[10px] text-slate-400">100%</span>
+                </div>
+                <p id="lobby-agg-desc" class="text-[10px] text-slate-400 leading-snug"></p>
+            </div>
+
+            <!-- Başlat Butonu / Bekleme -->
             <div class="space-y-2">
                 <button id="btn-start-match" type="button" class="hidden w-full py-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold text-sm transition shadow-lg">
                     Oyunu Başlat
@@ -240,19 +303,45 @@
             </div>
         </div>
 
-        <!-- Sağ Üst: Oda Bilgisi, FPS & Canlı Skor Tablosu -->
+        <!-- Sağ Üst: Oda, Ping (ms), FPS, Canlı Bot Ayarı & Skor Tablosu -->
         <div class="pointer-events-auto absolute top-3 right-3 flex flex-col items-end gap-2">
-            <div class="hud-panel rounded-xl px-2.5 py-1.5 flex items-center gap-2 text-xs shadow-lg">
+            <div class="hud-panel rounded-xl px-2.5 py-1.5 flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 text-xs shadow-lg">
                 <span id="hud-room-tag" class="font-mono-num text-[11px] font-bold text-amber-400">ODA</span>
+                <span class="h-3.5 w-px bg-slate-700"></span>
+                <span id="hud-ping" class="font-mono-num text-[11px] font-bold text-emerald-400" title="Canlı Sunucu Gecikmesi">-- ms</span>
                 <span class="h-3.5 w-px bg-slate-700"></span>
                 <span id="hud-fps" class="font-mono-num text-[11px] font-bold text-emerald-400">60 FPS</span>
                 <span class="h-3.5 w-px bg-slate-700"></span>
+                <!-- Canlı Bot Saldırganlığı Butonu (Host açıp değiştirebilir, herkes güncel % görür) -->
+                <button id="btn-live-agg" type="button" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600/80 font-mono-num text-[11px] font-bold text-slate-200 transition" title="Bot Saldırganlığı Ayarı">
+                    Bot %50
+                </button>
                 <button id="btn-cam-reset" type="button" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] font-semibold text-slate-200 transition">
                     Dünya
                 </button>
                 <button id="btn-exit-match" type="button" class="px-2 py-1 rounded bg-slate-800 hover:bg-rose-600/80 text-[11px] font-semibold text-slate-200 transition">
                     Çık
                 </button>
+            </div>
+
+            <!-- Maç İçi Canlı Bot Saldırganlığı Açılır Paneli (Host) -->
+            <div id="live-agg-popover" class="hidden hud-panel border-amber-500/60 rounded-xl p-3 w-64 sm:w-72 shadow-2xl space-y-2.5">
+                <div class="flex items-center justify-between text-xs">
+                    <span class="font-bold text-white">Canlı Bot Saldırganlığı</span>
+                    <span id="live-agg-value" class="font-mono-num font-extrabold text-amber-400">%50 • Dengeli</span>
+                </div>
+                <div class="grid grid-cols-5 gap-1">
+                    <button type="button" data-live-agg="0" class="live-agg-btn py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-slate-200 transition">0%</button>
+                    <button type="button" data-live-agg="25" class="live-agg-btn py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-slate-200 transition">25%</button>
+                    <button type="button" data-live-agg="50" class="live-agg-btn py-1 rounded bg-amber-500 text-slate-950 border border-amber-400 text-[10px] font-extrabold transition">50%</button>
+                    <button type="button" data-live-agg="80" class="live-agg-btn py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-slate-200 transition">80%</button>
+                    <button type="button" data-live-agg="100" class="live-agg-btn py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-slate-200 transition">100%</button>
+                </div>
+                <input id="live-agg-slider" type="range" min="0" max="100" step="1" value="50" class="agg-slider w-full">
+                <div class="flex items-center justify-between text-[10px] text-slate-400">
+                    <span id="live-agg-role-note">Oda kurucusu anlık değiştirebilir</span>
+                    <button id="btn-close-live-agg" type="button" class="text-slate-300 hover:text-white font-bold">Kapat</button>
+                </div>
             </div>
 
             <div class="hud-panel rounded-xl p-2.5 w-52 sm:w-60 shadow-lg">
@@ -320,7 +409,6 @@
 
         const CHUNK_SIZE = 64;
 
-        // Gerçek oyuncular için sade SVG yıldız ikonu
         const STAR_SVG = '<svg class="w-3 h-3 text-amber-400 shrink-0 inline-block" viewBox="0 0 20 20" fill="currentColor" aria-label="Gerçek Oyuncu"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.286 3.957a1 1 0 00.95.69h4.162c.969 0 1.371 1.24.588 1.81l-3.368 2.447a1 1 0 00-.364 1.118l1.287 3.957c.3.921-.755 1.688-1.54 1.118l-3.368-2.447a1 1 0 00-1.176 0l-3.368 2.447c-.784.57-1.838-.197-1.539-1.118l1.287-3.957a1 1 0 00-.364-1.118L2.063 9.384c-.783-.57-.38-1.81.588-1.81h4.162a1 1 0 00.95-.69l1.286-3.957z"/></svg>';
 
         function packABGR(r, g, b) {
@@ -346,6 +434,42 @@
             }[m]));
         }
 
+        function getAggressionInfo(pct) {
+            if (pct <= 0) {
+                return {
+                    label: 'Pasif',
+                    colorClass: 'text-emerald-400',
+                    desc: 'Botlar sadece boş topraklara yayılır; başka ülkelere veya oyunculara asla saldırmaz.'
+                };
+            }
+            if (pct <= 40) {
+                return {
+                    label: 'Sakin',
+                    colorClass: 'text-sky-400',
+                    desc: 'Botlar seyrek karar verir; yalnızca çok zayıf komşularına küçük (%10-%20) saldırılar yapar.'
+                };
+            }
+            if (pct <= 75) {
+                return {
+                    label: 'Dengeli',
+                    colorClass: 'text-amber-400',
+                    desc: 'Klasik Territorial.io temposu; fırsat buldukça komşulara ve deniz hedeflerine (%20-%35) saldırır.'
+                };
+            }
+            if (pct <= 90) {
+                return {
+                    label: 'Agresif',
+                    colorClass: 'text-orange-400',
+                    desc: 'Hızlı ve sert yapay zeka; eşit veya biraz güçlü rakiplere bile %30-%50 oranla saldırır.'
+                };
+            }
+            return {
+                label: 'Kaos',
+                colorClass: 'text-rose-400',
+                desc: 'Maksimum saldırganlık; çok sık cephe saldırıları ve yoğun deniz çıkarmaları.'
+            };
+        }
+
         function showToast(msg) {
             const box = document.getElementById('toast-box');
             const el = document.createElement('div');
@@ -355,7 +479,7 @@
             setTimeout(() => {
                 el.style.opacity = '0';
                 setTimeout(() => el.remove(), 220);
-            }, 2400);
+            }, 2200);
         }
 
         function copyTextSafe(text) {
@@ -374,14 +498,26 @@
             }
         }
 
-        // RLE ikili tamponunu Uint8Array'e çöz
+        function toUint32Array(raw) {
+            if (!raw) return null;
+            if (raw instanceof ArrayBuffer) {
+                return new Uint32Array(raw, 0, Math.floor(raw.byteLength / 4));
+            }
+            if (ArrayBuffer.isView(raw)) {
+                if (raw.byteOffset % 4 === 0) {
+                    return new Uint32Array(raw.buffer, raw.byteOffset, Math.floor(raw.byteLength / 4));
+                }
+                const copy = new Uint8Array(raw.byteLength);
+                copy.set(new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength));
+                return new Uint32Array(copy.buffer);
+            }
+            return null;
+        }
+
         function decodeRLEInto(bufferLike, targetArr) {
             targetArr.fill(0);
-            if (!bufferLike) return;
-            const u8 = bufferLike instanceof Uint8Array
-                ? bufferLike
-                : new Uint8Array(bufferLike.buffer ? bufferLike.buffer : bufferLike, bufferLike.byteOffset || 0, bufferLike.byteLength || bufferLike.length);
-            const runs = new Uint32Array(u8.buffer, u8.byteOffset, Math.floor(u8.byteLength / 4));
+            const runs = toUint32Array(bufferLike);
+            if (!runs) return;
 
             let pos = 0;
             const maxLen = targetArr.length;
@@ -395,7 +531,6 @@
             }
         }
 
-        // Kıyı mesafesi hesaplayıcı (sığ/derin okyanus ve kara rölyefi için tek seferlik)
         function computeCoastalDepth(terrain, W, H, distOut) {
             distOut.fill(255);
             for (let y = 0; y < H; y++) {
@@ -444,21 +579,20 @@
         }
 
         // =========================================================================
-        // 2. İSTEMCİ OYUN MOTORU (60 FPS GÖRSELLEŞTİRME + SOCKET.IO İSTEMCİSİ)
+        // 2. İSTEMCİ OYUN MOTORU (WEBSOCKET-ONLY + 60 FPS + O(1) TIKLAMA)
         // =========================================================================
         class OnlineTerritorialClient {
             constructor() {
                 this.canvas = document.getElementById('game-canvas');
                 this.ctx = this.canvas.getContext('2d', { alpha: false });
 
-                // Harita boyutları sunucudan terrain_init ile gelir (1200x650)
                 this.W = 1200;
                 this.H = 650;
                 this.SIZE = this.W * this.H;
                 this.totalLand = 1;
                 this.terrainReady = false;
 
-                // Offscreen piksel kanvası + kirli 64x64 parçalar
+                // Offscreen piksel haritası + 64x64 kirli parçalar
                 this.offCanvas = document.createElement('canvas');
                 this.offCtx = this.offCanvas.getContext('2d');
                 this.imgData = null;
@@ -472,33 +606,41 @@
                 this.dirtyChunks = null;
                 this.hasDirty = false;
 
-                // Yeni fethedilen sınır pikselleri için parlak cephe parlaması (0 bant genişliği)
+                // İstemci tarafında SADECE kendi ülkemizin O(1) sınır listesi (tıklamada tam harita taraması YOK!)
+                this.myBorderPos = null;
+                this.myBorders = new Int32Array(256);
+                this.myBorderLen = 0;
+
+                // Yeni fethedilen sınır parlaması + anlık tıklama halkaları (ripple)
                 this.flashUntil = null;
                 this.flashQueue = [];
+                this.clickRipples = [];
 
-                // Kamera (Pan & Zoom)
+                // Kamera
                 this.cam = { x: 0, y: 0, zoom: 1, tx: 0, ty: 0, tzoom: 1 };
                 this.drag = { active: false, moved: false, btn: 0, sx: 0, sy: 0, cx: 0, cy: 0 };
                 this.pinch = { active: false, dist: 0 };
 
-                // Oyuncu & Oda Durumu
+                // Oyuncu, Oda ve Ayar Durumu
                 this.socket = null;
                 this.mySocketId = null;
                 this.myNationId = 0;
                 this.hostSocketId = null;
                 this.roomCode = null;
-                this.phase = 'entry'; // 'entry' | 'lobby' | 'spawn' | 'play' | 'ended'
+                this.phase = 'entry';
                 this.selectedColor = PLAYER_COLORS[0];
                 this.sendPct = 25;
+                this.entryAggPct = 50;
+                this.roomAggPct = 50;
 
-                // Ülkeler ve yumuşak interpolasyonlu tekneler
-                this.nations = new Map(); // Map<id, nationObj>
-                this.boats = new Map();   // Map<boatId, interpolatedBoatObj>
+                this.nations = new Map();
+                this.boats = new Map();
                 this.incomeProgress = 0;
 
-                // FPS Ölçer
+                // FPS & Ping
                 this.fpsFrames = 0;
                 this.fpsTimer = 0;
+                this.pingMs = null;
                 this.lastT = performance.now();
 
                 this.initUI();
@@ -508,35 +650,68 @@
             }
 
             // ---------------------------------------------------------------------
-            // SOCKET.IO BAĞLANTISI VE SUNUCU OLAYLARI
+            // WEBSOCKET-ONLY SOCKET.IO BAĞLANTISI VE CANLI PING (2 sn)
             // ---------------------------------------------------------------------
             connectSocket() {
                 if (typeof io === 'undefined') {
                     document.getElementById('loading-spinner').classList.add('hidden');
                     document.getElementById('loading-title').textContent = 'Node.js Sunucusu Gerekli';
-                    document.getElementById('loading-sub').textContent = 'Bu sayfa server.js (Node.js + Socket.IO) üzerinden çalıştırıldığında çevrimiçi haritaya otomatik bağlanır.';
+                    document.getElementById('loading-sub').textContent = 'Bu sayfa server.js (Node.js + Socket.IO) üzerinden çalıştırıldığında otomatik bağlanır.';
                     return;
                 }
 
-                this.socket = io();
+                // HTTP polling tamamen kapalı, doğrudan düşük gecikmeli WebSocket
+                this.socket = io({
+                    transports: ['websocket'],
+                    upgrade: false
+                });
 
                 this.socket.on('connect', () => {
                     this.mySocketId = this.socket.id;
+                    this.socket.emit('ping_check', performance.now());
                 });
 
                 this.socket.on('disconnect', () => {
                     showToast('Sunucu bağlantısı koptu. Yeniden bağlanılıyor...');
                 });
 
-                this.socket.on('error_msg', (msg) => {
-                    showToast(msg);
+                // 2 saniyede bir hafif Ping (ms) ölçümü
+                setInterval(() => {
+                    if (this.socket && this.socket.connected) {
+                        this.socket.emit('ping_check', performance.now());
+                    }
+                }, 2000);
+
+                this.socket.on('pong_check', (sentTs) => {
+                    const ms = Math.max(1, Math.round(performance.now() - sentTs));
+                    this.pingMs = ms;
+                    const el = document.getElementById('hud-ping');
+                    if (el) {
+                        el.textContent = `${ms} ms`;
+                        el.className = `font-mono-num text-[11px] font-bold ${
+                            ms < 85 ? 'text-emerald-400' : ms < 170 ? 'text-amber-400' : 'text-rose-400'
+                        }`;
+                    }
                 });
 
-                this.socket.on('room_notice', (msg) => {
-                    showToast(msg);
+                this.socket.on('error_msg', (msg) => showToast(msg));
+                this.socket.on('room_notice', (msg) => showToast(msg));
+
+                this.socket.on('host_changed', (newHostId) => {
+                    this.hostSocketId = newHostId;
+                    this.syncAggressionUI();
+                    this.syncPhaseUI();
                 });
 
-                // 1) İlk bağlantıda temel dünya haritası RLE tamponu
+                this.socket.on('settings_update', (settings) => {
+                    if (!settings) return;
+                    if (typeof settings.botAggression === 'number') {
+                        this.roomAggPct = Math.round(settings.botAggression * 100);
+                        this.syncAggressionUI();
+                    }
+                });
+
+                // 1) İlk bağlantıda sıkıştırılmış temel dünya haritası
                 this.socket.on('terrain_init', ({ width, height, totalLand, terrainRle }) => {
                     this.initMapBuffers(width, height, totalLand, terrainRle);
                     document.getElementById('loading-overlay').classList.add('hidden');
@@ -552,33 +727,44 @@
                     this.myNationId = data.myNationId;
                     this.hostSocketId = data.hostSocketId;
                     this.phase = data.phase;
+                    if (data.settings && typeof data.settings.botAggression === 'number') {
+                        this.roomAggPct = Math.round(data.settings.botAggression * 100);
+                    }
 
                     this.applyNationsMeta(data.nationsMeta);
                     this.applyFullOwnerRLE(data.ownerRle);
                     this.resetCamera();
+                    this.syncAggressionUI();
                     this.syncPhaseUI(data.spawnTimer);
                 });
 
-                // 3) Lobi oyuncu listesi & ayarlar güncellemesi
+                // 3) Lobi durumu
                 this.socket.on('lobby_state', (st) => {
                     this.roomCode = st.code;
                     this.hostSocketId = st.hostSocketId;
                     this.phase = st.phase;
+                    if (st.settings && typeof st.settings.botAggression === 'number') {
+                        this.roomAggPct = Math.round(st.settings.botAggression * 100);
+                    }
                     this.renderRoomLobby(st);
                 });
 
-                // 4) Aşama değişimleri (lobby <-> spawn <-> play)
+                // 4) Aşama değişimleri
                 this.socket.on('phase_change', (data) => {
                     this.phase = data.phase;
                     this.boats.clear();
                     this.flashQueue.length = 0;
+                    this.clickRipples.length = 0;
                     if (this.flashUntil) this.flashUntil.fill(0);
+                    if (data.settings && typeof data.settings.botAggression === 'number') {
+                        this.roomAggPct = Math.round(data.settings.botAggression * 100);
+                    }
 
                     if (data.nationsMeta) this.applyNationsMeta(data.nationsMeta);
+                    this.refreshMyNationIdFromLobby();
                     if (data.ownerRle) this.applyFullOwnerRLE(data.ownerRle);
 
-                    // Kendi ülke ID'mizi meta listesinden bul (gerekirse)
-                    this.refreshMyNationIdFromLobby();
+                    this.syncAggressionUI();
                     this.syncPhaseUI(data.timer || 10);
 
                     if (data.phase === 'play') {
@@ -586,49 +772,81 @@
                     }
                 });
 
-                // 5) Spawn geri sayımı (10..0)
                 this.socket.on('spawn_timer', (sec) => {
                     if (this.phase === 'spawn') {
                         document.getElementById('spawn-msg').textContent = `Başlangıç yerini seçmek için boş bir karaya tıkla! (${sec} sn)`;
                     }
                 });
 
-                // 6) Ülke meta verisi (yeni oyuncu / bot devralma)
                 this.socket.on('nations_meta', (metaList) => {
                     this.applyNationsMeta(metaList);
                     this.updateHUD();
                 });
 
-                // 7) 12 Hz Sunucu Delta Paketi (Yalnızca değişen pikseller + canlı veriler)
-                this.socket.on('tick', (payload) => {
+                // 5) HAM 32-BIT BİNARY PİKSEL DELTA PAKETİ: packed = (pixelIndex << 10) | ownerId
+                this.socket.on('px', (rawBuffer) => {
                     if (!this.terrainReady) return;
+                    const view = toUint32Array(rawBuffer);
+                    if (!view) return;
                     const now = performance.now();
 
-                    // A) İkili piksel delta tamponunu uygula
-                    if (payload.d) {
-                        const raw = payload.d;
-                        const u8 = raw instanceof Uint8Array
-                            ? raw
-                            : new Uint8Array(raw.buffer ? raw.buffer : raw, raw.byteOffset || 0, raw.byteLength || raw.length);
-                        const view = new Uint32Array(u8.buffer, u8.byteOffset, Math.floor(u8.byteLength / 4));
+                    for (let i = 0; i < view.length; i++) {
+                        const packed = view[i];
+                        const oid = packed & 0x3FF;
+                        const idx = packed >>> 10;
+                        if (idx >= this.SIZE) continue;
+                        const prevOwner = this.owner[idx];
+                        if (prevOwner === oid) continue;
 
-                        for (let i = 0; i < view.length; i++) {
-                            const packed = view[i];
-                            const oid = packed & 0xFF;
-                            const idx = packed >>> 8;
-                            if (idx < this.SIZE && this.owner[idx] !== oid) {
-                                this.owner[idx] = oid;
-                                // Yeni alınan piksele kısa parlak cephe efekti ver
-                                if (oid > 0 && this.phase === 'play') {
-                                    this.flashUntil[idx] = now + 210;
-                                    this.flashQueue.push(idx);
-                                }
-                                this.updatePixelAndNeighbors(idx);
-                            }
+                        this.owner[idx] = oid;
+
+                        // Kendi ülkemizin O(1) sınır dizisini güncel tut
+                        if (prevOwner === this.myNationId || oid === this.myNationId) {
+                            this.refreshMyBorderArea(idx);
+                        }
+
+                        if (oid > 0 && this.phase === 'play') {
+                            this.flashUntil[idx] = now + 200;
+                            this.flashQueue.push(idx);
+                        }
+                        this.updatePixelAndNeighbors(idx, now);
+                    }
+                });
+
+                // 6) Tekne konumları (7 Hz -> 60 FPS akıcı interpolasyon)
+                this.socket.on('boats', (boatsList) => {
+                    const seen = new Set();
+                    for (let i = 0; i < boatsList.length; i++) {
+                        const row = boatsList[i];
+                        const id = row[0];
+                        seen.add(id);
+                        let b = this.boats.get(id);
+                        if (!b) {
+                            b = {
+                                id,
+                                ownerId: row[1],
+                                x: row[2], y: row[3],
+                                tx: row[2], ty: row[3],
+                                troops: row[4],
+                                angle: row[5],
+                                tAngle: row[5]
+                            };
+                            this.boats.set(id, b);
+                        } else {
+                            b.ownerId = row[1];
+                            b.tx = row[2];
+                            b.ty = row[3];
+                            b.troops = row[4];
+                            b.tAngle = row[5];
                         }
                     }
+                    for (const id of this.boats.keys()) {
+                        if (!seen.has(id)) this.boats.delete(id);
+                    }
+                });
 
-                    // B) Ülke asker & konum istatistikleri
+                // 7) Ülke asker sayıları & skor tablosu (saniyede ~3.5 kez)
+                this.socket.on('stats', (payload) => {
                     if (payload.n) {
                         for (const nat of this.nations.values()) nat.alive = false;
                         for (let i = 0; i < payload.n.length; i++) {
@@ -645,47 +863,13 @@
                         }
                     }
 
-                    // C) Aktif nakil tekneleri (60 FPS akıcı interpolasyon için hedef pozisyon)
-                    if (payload.b) {
-                        const seen = new Set();
-                        for (let i = 0; i < payload.b.length; i++) {
-                            const row = payload.b[i];
-                            const id = row[0];
-                            seen.add(id);
-                            let b = this.boats.get(id);
-                            if (!b) {
-                                b = {
-                                    id,
-                                    ownerId: row[1],
-                                    x: row[2], y: row[3],
-                                    tx: row[2], ty: row[3],
-                                    troops: row[4],
-                                    angle: row[5],
-                                    tAngle: row[5]
-                                };
-                                this.boats.set(id, b);
-                            } else {
-                                b.ownerId = row[1];
-                                b.tx = row[2];
-                                b.ty = row[3];
-                                b.troops = row[4];
-                                b.tAngle = row[5];
-                            }
-                        }
-                        for (const id of this.boats.keys()) {
-                            if (!seen.has(id)) this.boats.delete(id);
-                        }
-                    }
-
                     if (typeof payload.p === 'number') {
                         this.incomeProgress = payload.p;
                         const bar = document.getElementById('hud-tick-bar');
                         if (bar) bar.style.width = `${Math.round(this.incomeProgress * 100)}%`;
                     }
 
-                    if (payload.inc || this.phase === 'spawn') {
-                        this.updateHUD();
-                    }
+                    this.updateHUD();
                 });
 
                 // 8) Maç Sonu
@@ -703,7 +887,97 @@
             }
 
             // ---------------------------------------------------------------------
-            // HARİTA TAMPONLARI VE PİKSEL GÜNCELLEME (60 FPS)
+            // İSTEMCİ O(1) KENDİ SINIR LİSTESİ (TIKLAMA ANINDA 0 ms KOMŞULUK KONTROLÜ)
+            // ---------------------------------------------------------------------
+            clearMyBorders() {
+                if (this.myBorderPos) this.myBorderPos.fill(-1);
+                this.myBorderLen = 0;
+            }
+
+            addMyBorder(idx) {
+                if (this.myBorderPos[idx] !== -1) return;
+                if (this.myBorderLen >= this.myBorders.length) {
+                    const next = new Int32Array(this.myBorders.length * 2);
+                    next.set(this.myBorders);
+                    this.myBorders = next;
+                }
+                const pos = this.myBorderLen++;
+                this.myBorders[pos] = idx;
+                this.myBorderPos[idx] = pos;
+            }
+
+            removeMyBorder(idx) {
+                const pos = this.myBorderPos[idx];
+                if (pos === -1) return;
+                const lastIdx = this.myBorders[--this.myBorderLen];
+                if (pos < this.myBorderLen) {
+                    this.myBorders[pos] = lastIdx;
+                    this.myBorderPos[lastIdx] = pos;
+                }
+                this.myBorderPos[idx] = -1;
+            }
+
+            refreshMyBorderCell(idx) {
+                const myId = this.myNationId;
+                if (myId <= 0 || this.owner[idx] !== myId) {
+                    this.removeMyBorder(idx);
+                    return;
+                }
+                const W = this.W;
+                const H = this.H;
+                const x = idx % W;
+                const y = (idx / W) | 0;
+                const isBorder =
+                    (x > 0 && this.owner[idx - 1] !== myId) ||
+                    (x < W - 1 && this.owner[idx + 1] !== myId) ||
+                    (y > 0 && this.owner[idx - W] !== myId) ||
+                    (y < H - 1 && this.owner[idx + W] !== myId);
+                if (isBorder) this.addMyBorder(idx);
+                else this.removeMyBorder(idx);
+            }
+
+            refreshMyBorderArea(idx) {
+                const W = this.W;
+                const H = this.H;
+                const x = idx % W;
+                const y = (idx / W) | 0;
+                this.refreshMyBorderCell(idx);
+                if (x > 0) this.refreshMyBorderCell(idx - 1);
+                if (x < W - 1) this.refreshMyBorderCell(idx + 1);
+                if (y > 0) this.refreshMyBorderCell(idx - W);
+                if (y < H - 1) this.refreshMyBorderCell(idx + W);
+            }
+
+            rebuildMyBorders() {
+                this.clearMyBorders();
+                if (!this.terrainReady || this.myNationId <= 0) return;
+                const myId = this.myNationId;
+                for (let i = 0; i < this.SIZE; i++) {
+                    if (this.owner[i] === myId) this.refreshMyBorderCell(i);
+                }
+            }
+
+            // Sadece kendi aktif sınır listesini tarar (< 0.1 ms, sıfır donma)
+            isAdjacentTo(targetId) {
+                const bLen = this.myBorderLen;
+                if (bLen === 0) return false;
+                const W = this.W;
+                const H = this.H;
+                const borders = this.myBorders;
+                for (let i = 0; i < bLen; i++) {
+                    const idx = borders[i];
+                    const x = idx % W;
+                    const y = (idx / W) | 0;
+                    if (x > 0 && this.terrain[idx - 1] === 1 && this.owner[idx - 1] === targetId) return true;
+                    if (x < W - 1 && this.terrain[idx + 1] === 1 && this.owner[idx + 1] === targetId) return true;
+                    if (y > 0 && this.terrain[idx - W] === 1 && this.owner[idx - W] === targetId) return true;
+                    if (y < H - 1 && this.terrain[idx + W] === 1 && this.owner[idx + W] === targetId) return true;
+                }
+                return false;
+            }
+
+            // ---------------------------------------------------------------------
+            // HARİTA TAMPONLARI VE PİKSEL GÜNCELLEME
             // ---------------------------------------------------------------------
             initMapBuffers(w, h, totalLand, terrainRle) {
                 this.W = w;
@@ -720,6 +994,8 @@
                 this.terrain = new Uint8Array(this.SIZE);
                 this.depth = new Uint8Array(this.SIZE);
                 this.owner = new Uint8Array(this.SIZE);
+                this.myBorderPos = new Int32Array(this.SIZE);
+                this.myBorderPos.fill(-1);
                 this.flashUntil = new Float64Array(this.SIZE);
 
                 this.chunksX = Math.ceil(w / CHUNK_SIZE);
@@ -729,7 +1005,6 @@
                 decodeRLEInto(terrainRle, this.terrain);
                 computeCoastalDepth(this.terrain, w, h, this.depth);
 
-                // Temel harita rengi önbelleği
                 for (let i = 0; i < this.SIZE; i++) {
                     if (this.terrain[i] === 0) {
                         const d = this.depth[i];
@@ -821,6 +1096,7 @@
                 this.offCtx.putImageData(this.imgData, 0, 0);
                 this.dirtyChunks.fill(0);
                 this.hasDirty = false;
+                this.rebuildMyBorders();
             }
 
             markDirty(x, y) {
@@ -875,8 +1151,7 @@
                 this.computePixelColor(idx, now);
             }
 
-            updatePixelAndNeighbors(idx) {
-                const now = performance.now();
+            updatePixelAndNeighbors(idx, now) {
                 const W = this.W;
                 const H = this.H;
                 const x = idx % W;
@@ -889,8 +1164,19 @@
             }
 
             // ---------------------------------------------------------------------
-            // HARİTA TIKLAMA -> SUNUCUYA KOMUT GÖNDERME (spawn_point / attack / boat)
+            // ANLIK TIKLAMA TEPKİSİ (RIPPLE) VE SUNUCU KOMUTU
             // ---------------------------------------------------------------------
+            spawnClickRipple(mx, my, color, label) {
+                this.clickRipples.push({
+                    x: mx,
+                    y: my,
+                    start: performance.now(),
+                    duration: 500,
+                    color,
+                    label
+                });
+            }
+
             hasWaterBetween(x0, y0, x1, y1) {
                 const dist = Math.hypot(x1 - x0, y1 - y0);
                 const steps = Math.max(4, Math.ceil(dist / 3));
@@ -909,36 +1195,18 @@
                 return false;
             }
 
-            isAdjacentTo(targetId) {
-                // Hızlı yerel sınır teması kontrolü (yalnızca kendi toprağımıza komşu mu)
-                const me = this.nations.get(this.myNationId);
-                if (!me || me.tiles <= 0) return false;
-                const W = this.W;
-                const H = this.H;
-                const myId = this.myNationId;
-                for (let i = 0; i < this.SIZE; i++) {
-                    if (this.owner[i] !== myId) continue;
-                    const x = i % W;
-                    const y = (i / W) | 0;
-                    if (x > 0 && this.terrain[i - 1] === 1 && this.owner[i - 1] === targetId) return true;
-                    if (x < W - 1 && this.terrain[i + 1] === 1 && this.owner[i + 1] === targetId) return true;
-                    if (y > 0 && this.terrain[i - W] === 1 && this.owner[i - W] === targetId) return true;
-                    if (y < H - 1 && this.terrain[i + W] === 1 && this.owner[i + W] === targetId) return true;
-                }
-                return false;
-            }
-
             handleMapClick(mx, my) {
                 if (!this.socket || !this.terrainReady) return;
                 if (mx < 0 || mx >= this.W || my < 0 || my >= this.H) return;
 
-                // 1) Başlangıç seçimi aşaması (10 sn)
+                // 1) Başlangıç seçimi
                 if (this.phase === 'spawn') {
                     const idx = my * this.W + mx;
                     if (this.terrain[idx] !== 1 || (this.owner[idx] !== 0 && this.owner[idx] !== this.myNationId)) {
                         showToast('Boş bir kara parçasına tıkla.');
                         return;
                     }
+                    this.spawnClickRipple(mx, my, '#f59e0b', 'Başlangıç');
                     this.socket.emit('spawn_point', { x: mx, y: my });
                     return;
                 }
@@ -949,46 +1217,47 @@
 
                 const idx = my * this.W + mx;
 
-                // 2) Suya tıklandı -> Nakil Teknesi gönder
+                // 2) Suya tıklandı -> Nakil Teknesi
                 if (this.terrain[idx] === 0) {
+                    this.spawnClickRipple(mx, my, '#38bdf8', `Tekne %${this.sendPct}`);
                     this.socket.emit('boat', { x: mx, y: my, pct: this.sendPct });
                     return;
                 }
 
                 const targetId = this.owner[idx];
 
-                // 3) Kendi toprağına tıklandı -> Çevredeki boş topraklara tam cephe yayıl
+                // 3) Kendi toprağına tıklandı -> Boş alanlara tam cephe genişleme
                 if (targetId === this.myNationId) {
+                    this.spawnClickRipple(mx, my, '#fbbf24', `Yayılma %${this.sendPct}`);
                     this.socket.emit('attack', { targetId: 0, pct: this.sendPct });
                     return;
                 }
 
-                // 4) Boş toprağa tıklandı -> Arada deniz varsa tekne, yoksa kara yayılımı
+                // 4) Boş toprağa tıklandı
                 if (targetId === 0) {
-                    if (me.lx > 0 && Math.hypot(me.lx - mx, me.ly - my) > 35 && this.hasWaterBetween(me.lx, me.ly, mx, my)) {
-                        if (!this.isAdjacentTo(0)) {
-                            this.socket.emit('boat', { x: mx, y: my, pct: this.sendPct });
-                            return;
-                        }
-                    }
-                    if (this.isAdjacentTo(0)) {
+                    const touchesNeutral = this.isAdjacentTo(0);
+                    if (touchesNeutral && !(me.lx > 0 && Math.hypot(me.lx - mx, me.ly - my) > 45 && this.hasWaterBetween(me.lx, me.ly, mx, my))) {
+                        this.spawnClickRipple(mx, my, '#fbbf24', `Yayılma %${this.sendPct}`);
                         this.socket.emit('attack', { targetId: 0, pct: this.sendPct });
                     } else {
+                        this.spawnClickRipple(mx, my, '#38bdf8', `Çıkarma %${this.sendPct}`);
                         this.socket.emit('boat', { x: mx, y: my, pct: this.sendPct });
                     }
                     return;
                 }
 
-                // 5) Düşman ülkeye tıklandı -> Komşuysa cephe saldırısı, değilse deniz çıkarması
+                // 5) Düşman ülkeye tıklandı -> Anında O(1) sınır kontrolü + anlık hedef halkası
                 if (this.isAdjacentTo(targetId)) {
+                    this.spawnClickRipple(mx, my, '#f43f5e', `Saldırı %${this.sendPct}`);
                     this.socket.emit('attack', { targetId, pct: this.sendPct });
                 } else {
+                    this.spawnClickRipple(mx, my, '#38bdf8', `Çıkarma %${this.sendPct}`);
                     this.socket.emit('boat', { x: mx, y: my, pct: this.sendPct });
                 }
             }
 
             // ---------------------------------------------------------------------
-            // ARAYÜZ VE LOBİ YÖNETİMİ
+            // ARAYÜZ, LOBİ VE BOT SALDIRGANLIĞI KONTROLLERİ
             // ---------------------------------------------------------------------
             initUI() {
                 const picker = document.getElementById('color-picker');
@@ -1007,6 +1276,56 @@
                     picker.appendChild(b);
                 });
 
+                // Giriş ekranı bot saldırganlığı ön seçimi
+                const updateEntryAgg = (pct) => {
+                    this.entryAggPct = Math.max(0, Math.min(100, Math.round(pct)));
+                    document.getElementById('entry-agg-slider').value = this.entryAggPct;
+                    const info = getAggressionInfo(this.entryAggPct);
+                    const badge = document.getElementById('entry-agg-badge');
+                    badge.textContent = `%${this.entryAggPct} ${info.label}`;
+                    badge.className = `font-mono-num text-[11px] font-bold ${info.colorClass}`;
+                    document.querySelectorAll('.entry-agg-btn').forEach(btn => {
+                        const active = Number(btn.dataset.entryAgg) === this.entryAggPct;
+                        btn.className = active
+                            ? 'entry-agg-btn py-1 rounded bg-amber-500 text-slate-950 border border-amber-400 text-[10px] font-extrabold transition'
+                            : 'entry-agg-btn py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-slate-300 transition';
+                    });
+                };
+                document.getElementById('entry-agg-slider').oninput = (e) => updateEntryAgg(Number(e.target.value));
+                document.querySelectorAll('.entry-agg-btn').forEach(btn => {
+                    btn.onclick = () => updateEntryAgg(Number(btn.dataset.entryAgg));
+                });
+                updateEntryAgg(50);
+
+                // Lobide ve maç içinde sunucuya bot saldırganlığı gönderici
+                const sendAggressionToServer = (pct) => {
+                    if (!this.socket || this.hostSocketId !== this.mySocketId) return;
+                    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+                    this.roomAggPct = clamped;
+                    this.syncAggressionUI();
+                    this.socket.emit('set_bot_aggression', clamped / 100);
+                };
+
+                document.getElementById('lobby-agg-slider').oninput = (e) => sendAggressionToServer(Number(e.target.value));
+                document.querySelectorAll('.lobby-agg-btn').forEach(btn => {
+                    btn.onclick = () => sendAggressionToServer(Number(btn.dataset.lobbyAgg));
+                });
+
+                document.getElementById('live-agg-slider').oninput = (e) => sendAggressionToServer(Number(e.target.value));
+                document.querySelectorAll('.live-agg-btn').forEach(btn => {
+                    btn.onclick = () => sendAggressionToServer(Number(btn.dataset.liveAgg));
+                });
+
+                // Maç içi canlı ayar paneli aç/kapa
+                const popover = document.getElementById('live-agg-popover');
+                document.getElementById('btn-live-agg').onclick = () => {
+                    popover.classList.toggle('hidden');
+                    this.syncAggressionUI();
+                };
+                document.getElementById('btn-close-live-agg').onclick = () => {
+                    popover.classList.add('hidden');
+                };
+
                 const getProfile = () => ({
                     name: document.getElementById('input-name').value.trim() || 'Komutan',
                     color: this.selectedColor
@@ -1019,7 +1338,7 @@
 
                 document.getElementById('btn-create-room').onclick = () => {
                     if (!this.socket) return;
-                    this.socket.emit('create_room', getProfile());
+                    this.socket.emit('create_room', { ...getProfile(), botAggression: this.entryAggPct / 100 });
                 };
 
                 document.getElementById('btn-join-room').onclick = () => {
@@ -1052,6 +1371,9 @@
                     this.phase = 'entry';
                     this.boats.clear();
                     this.nations.clear();
+                    this.clickRipples.length = 0;
+                    this.clearMyBorders();
+                    document.getElementById('live-agg-popover').classList.add('hidden');
                     if (this.terrainReady) {
                         this.owner.fill(0);
                         this.pix32.set(this.basePix32);
@@ -1071,7 +1393,7 @@
 
                 document.getElementById('btn-cam-reset').onclick = () => this.resetCamera();
 
-                // Territorial.io Asker Gönderme Slider & Hızlı Butonlar
+                // Asker Gönderme Slider & Hızlı Butonlar
                 const slider = document.getElementById('send-slider');
                 const setSendPct = (val) => {
                     this.sendPct = Math.max(1, Math.min(100, val | 0));
@@ -1091,6 +1413,57 @@
                 });
             }
 
+            syncAggressionUI() {
+                const pct = this.roomAggPct;
+                const info = getAggressionInfo(pct);
+                const isHost = this.hostSocketId === this.mySocketId;
+
+                // 1) Lobi Kontrolleri
+                const lobbyVal = document.getElementById('lobby-agg-value');
+                lobbyVal.textContent = `%${pct} • ${info.label}`;
+                lobbyVal.className = `font-mono-num text-xs font-extrabold ${info.colorClass}`;
+                document.getElementById('lobby-agg-desc').textContent = info.desc;
+
+                const lobbySlider = document.getElementById('lobby-agg-slider');
+                lobbySlider.value = pct;
+                lobbySlider.disabled = !isHost;
+                lobbySlider.classList.toggle('opacity-50', !isHost);
+
+                document.querySelectorAll('.lobby-agg-btn').forEach(btn => {
+                    const active = Number(btn.dataset.lobbyAgg) === pct;
+                    btn.disabled = !isHost;
+                    btn.className = active
+                        ? `lobby-agg-btn py-1.5 rounded-md bg-amber-500 text-slate-950 border border-amber-400 text-[10px] font-extrabold transition ${!isHost ? 'opacity-70 cursor-not-allowed' : ''}`
+                        : `lobby-agg-btn py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-slate-200 transition ${!isHost ? 'opacity-50 cursor-not-allowed' : ''}`;
+                });
+
+                // 2) Maç İçi Üst Bar & Canlı Popover
+                const liveBtn = document.getElementById('btn-live-agg');
+                liveBtn.textContent = `Bot %${pct}`;
+                liveBtn.className = `px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600/80 font-mono-num text-[11px] font-bold transition ${info.colorClass}`;
+
+                const liveVal = document.getElementById('live-agg-value');
+                liveVal.textContent = `%${pct} • ${info.label}`;
+                liveVal.className = `font-mono-num font-extrabold ${info.colorClass}`;
+
+                const liveSlider = document.getElementById('live-agg-slider');
+                liveSlider.value = pct;
+                liveSlider.disabled = !isHost;
+                liveSlider.classList.toggle('opacity-50', !isHost);
+
+                document.querySelectorAll('.live-agg-btn').forEach(btn => {
+                    const active = Number(btn.dataset.liveAgg) === pct;
+                    btn.disabled = !isHost;
+                    btn.className = active
+                        ? `live-agg-btn py-1 rounded bg-amber-500 text-slate-950 border border-amber-400 text-[10px] font-extrabold transition ${!isHost ? 'opacity-70 cursor-not-allowed' : ''}`
+                        : `live-agg-btn py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-slate-200 transition ${!isHost ? 'opacity-50 cursor-not-allowed' : ''}`;
+                });
+
+                document.getElementById('live-agg-role-note').textContent = isHost
+                    ? 'Anında tüm botlara uygulanır'
+                    : 'Sadece oda kurucusu değiştirebilir';
+            }
+
             syncPhaseUI(spawnSec = 10) {
                 document.getElementById('entry-modal').classList.toggle('hidden', this.phase !== 'entry');
                 document.getElementById('room-lobby-modal').classList.toggle('hidden', this.phase !== 'lobby');
@@ -1098,6 +1471,9 @@
                 document.getElementById('hud-layer').classList.toggle('hidden', this.phase !== 'spawn' && this.phase !== 'play' && this.phase !== 'ended');
                 if (this.phase !== 'ended') {
                     document.getElementById('end-modal').classList.add('hidden');
+                }
+                if (this.phase !== 'play') {
+                    document.getElementById('live-agg-popover').classList.add('hidden');
                 }
 
                 if (this.phase === 'spawn') {
@@ -1126,7 +1502,7 @@
 
                 const isHost = st.hostSocketId === this.mySocketId;
                 const botSelect = document.getElementById('lobby-bot-select');
-                botSelect.value = String(st.botCount);
+                botSelect.value = String(st.settings ? st.settings.botCount : 60);
                 botSelect.disabled = !isHost;
                 botSelect.classList.toggle('opacity-60', !isHost);
 
@@ -1150,6 +1526,7 @@
                     `;
                 }).join('');
 
+                this.syncAggressionUI();
                 this.syncPhaseUI();
             }
 
@@ -1273,7 +1650,6 @@
 
                 this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
-                // Dokunmatik Pan, Pinch-Zoom ve Tıklama
                 this.canvas.addEventListener('touchstart', (e) => {
                     if (e.touches.length === 1) {
                         const t = e.touches[0];
@@ -1356,15 +1732,15 @@
                 this.cam.x += (this.cam.tx - this.cam.x) * camLerp;
                 this.cam.y += (this.cam.ty - this.cam.y) * camLerp;
 
-                // Tekne pozisyon interpolasyonu (12 Hz sunucu -> 60 FPS akıcı hareket)
-                const boatLerp = Math.min(1, dt * 12);
+                // Tekne pozisyon interpolasyonu
+                const boatLerp = Math.min(1, dt * 10);
                 for (const b of this.boats.values()) {
                     b.x += (b.tx - b.x) * boatLerp;
                     b.y += (b.ty - b.y) * boatLerp;
                     b.angle = b.tAngle;
                 }
 
-                // Süresi dolan parlak cephe piksellerini temiz sınır rengine döndür
+                // Parlak cephe piksellerinin süresini kontrol et
                 if (this.terrainReady && this.flashQueue.length > 0) {
                     let write = 0;
                     for (let i = 0; i < this.flashQueue.length; i++) {
@@ -1379,11 +1755,11 @@
                     this.flashQueue.length = write;
                 }
 
-                this.render();
+                this.render(now);
                 requestAnimationFrame(() => this.loop());
             }
 
-            render() {
+            render(now) {
                 const ctx = this.ctx;
                 ctx.fillStyle = '#09111c';
                 ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
@@ -1455,7 +1831,7 @@
                     ctx.fillText(txt, b.x, b.y - 5.2 * invZ);
                 }
 
-                // Ülke isimleri & asker sayıları (O(1) merkez + görünürlük filtresi)
+                // Ülke isimleri & asker sayıları
                 const viewLeft = -this.cam.x / this.cam.zoom - 50;
                 const viewTop = -this.cam.y / this.cam.zoom - 35;
                 const viewRight = (this.canvas.width - this.cam.x) / this.cam.zoom + 50;
@@ -1488,6 +1864,49 @@
                     ctx.strokeText(troopsTxt, n.lx, n.ly + fs * 0.52);
                     ctx.fillStyle = isMe ? '#fde047' : '#e2e8f0';
                     ctx.fillText(troopsTxt, n.lx, n.ly + fs * 0.52);
+                }
+
+                // Anlık tıklama hedef / saldırı halkaları (0.5 sn ripple)
+                if (this.clickRipples.length > 0) {
+                    let write = 0;
+                    for (let i = 0; i < this.clickRipples.length; i++) {
+                        const rp = this.clickRipples[i];
+                        const p = (now - rp.start) / rp.duration;
+                        if (p >= 1) continue;
+                        this.clickRipples[write++] = rp;
+
+                        const ease = 1 - Math.pow(1 - p, 2);
+                        const alpha = 1 - p;
+                        const radius = (3 + ease * 15) * invZ;
+
+                        ctx.save();
+                        ctx.globalAlpha = alpha;
+                        ctx.strokeStyle = rp.color;
+                        ctx.lineWidth = 1.6 * invZ;
+                        ctx.beginPath();
+                        ctx.arc(rp.x, rp.y, radius, 0, Math.PI * 2);
+                        ctx.stroke();
+
+                        ctx.fillStyle = rp.color;
+                        ctx.beginPath();
+                        ctx.arc(rp.x, rp.y, 1.8 * invZ, 0, Math.PI * 2);
+                        ctx.fill();
+
+                        if (rp.label) {
+                            const lfs = Math.max(5.5, 7.5 * invZ);
+                            ctx.font = `700 ${lfs}px Inter`;
+                            ctx.textAlign = 'center';
+                            ctx.textBaseline = 'bottom';
+                            ctx.strokeStyle = 'rgba(8, 12, 18, 0.9)';
+                            ctx.lineWidth = 2.0 * invZ;
+                            const ty = rp.y - radius - 2.5 * invZ;
+                            ctx.strokeText(rp.label, rp.x, ty);
+                            ctx.fillStyle = '#ffffff';
+                            ctx.fillText(rp.label, rp.x, ty);
+                        }
+                        ctx.restore();
+                    }
+                    this.clickRipples.length = write;
                 }
 
                 ctx.restore();
