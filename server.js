@@ -1,9 +1,11 @@
 /**
- * Territorial Arena Online - Sunucu Yetkili (Server-Authoritative) Oyun Sunucusu
+ * Territorial Arena Online - Yüksek Performanslı Sunucu Yetkili Oyun Sunucusu
  * - Render Web Service uyumlu (process.env.PORT || 3000)
- * - Native bağımlılık YOK (canvas / node-canvas kullanılmaz)
- * - Saf JavaScript (Pure JS) Even-Odd Scanline Poligon Doldurma ile 1200x650 Gerçek Dünya Haritası
- * - RLE başlangıç paketi + 12 Hz ikili (binary) piksel delta senkronizasyonu
+ * - Yalnızca WebSocket (transports: ['websocket']), sıfır HTTP polling gecikmesi
+ * - Native bağımlılık YOK (Saf JS Even-Odd Scanline ile 1200x650 Gerçek Dünya Haritası)
+ * - O(1) sınır dizisi (borderSet) + tick başına piksel bütçesi ile sıfır event-loop kilidi
+ * - Ham 32-bit binary piksel delta: packed = (pixelIndex << 10) | ownerId
+ * - 3.5 Hz istatistik akışı + 0.0..1.0 canlı Bot Saldırganlığı sistemi
  */
 
 'use strict';
@@ -22,7 +24,7 @@ const PORT = process.env.PORT || 3000;
 
 const W = 1200;
 const H = 650;
-const SIZE = W * H; // 780.000 hücre (oda başına owner dizisi sadece ~780 KB)
+const SIZE = W * H; // 780.000 hücre (< 2^20 -> 20 bit index + 10 bit ownerId = 30 bit)
 
 const MIN_LAT = -56;
 const MAX_LAT = 75;
@@ -37,7 +39,6 @@ const MERC_MAX = latToMercY(MAX_LAT);
 const MERC_MIN = latToMercY(MIN_LAT);
 const MERC_SPAN = MERC_MAX - MERC_MIN;
 
-// Sunucu ve istemci tarafından birebir aynı kullanılan projeksiyon fonksiyonu
 // GeoJSON/TopoJSON sırası her zaman [lon, lat] şeklindedir.
 function project(lon, lat) {
     return {
@@ -52,11 +53,15 @@ const NAV_W = Math.ceil(W / NAV_SCALE);
 const NAV_H = Math.ceil(H / NAV_SCALE);
 const NAV_SIZE = NAV_W * NAV_H;
 
-// Simülasyon hızı: 12 tick/sn (CPU dostu ve akıcı)
-const TICK_RATE = 12;
+// Simülasyon hızı: 14 tick/sn (~71ms) + CPU kilidini önleyen tick başına piksel bütçesi
+const TICK_RATE = 14;
 const FIXED_DT = 1 / TICK_RATE;
 const TICK_MS = Math.round(1000 / TICK_RATE);
-const INCOME_INTERVAL = 0.8; // 0.8 saniyede bir gelir & faiz tiki
+const MAX_PIXELS_PER_TICK = 18000; // Tüm haritada tek tick'te CPU'yu kilitlemeyecek dengeli sınır
+const STATS_EVERY_N_TICKS = 4;     // 14 / 4 = 3.5 Hz ülke asker & skor güncellemesi
+const BOATS_EVERY_N_TICKS = 2;     // 7 Hz tekne konum güncellemesi
+
+const INCOME_INTERVAL = 0.8;
 const SPAWN_DURATION_SEC = 10;
 const PUBLIC_LOBBY_AUTOSTART_SEC = 15;
 const MAX_NATIONS_PER_ROOM = 240;
@@ -166,13 +171,29 @@ function sanitizeColor(raw) {
     return ALLOWED_COLORS[0];
 }
 
+function clampAggression(val) {
+    const num = Number(val);
+    if (!Number.isFinite(num)) return 0.5;
+    // 0..100 yüzde veya 0.0..1.0 aralığını güvenle 0.0..1.0'a çevir
+    const normalized = num > 1 ? num / 100 : num;
+    return Math.round(Math.max(0, Math.min(1, normalized)) * 100) / 100;
+}
+
+function getAggressionLabel(agg) {
+    const pct = Math.round(agg * 100);
+    if (pct === 0) return 'Pasif';
+    if (pct <= 40) return 'Sakin';
+    if (pct <= 75) return 'Dengeli';
+    if (pct <= 90) return 'Agresif';
+    return 'Kaos';
+}
+
 // =========================================================================
 // 2. SAF JAVASCRIPT (PURE JS) SCANLINE POLİGON RASTERİZATÖRÜ
 // =========================================================================
 function rasterizePolygonRings(terrain, rings) {
     if (!rings || rings.length === 0) return;
 
-    // Antarktika poligonlarını atla
     const outer = rings[0];
     let maxLat = -90;
     for (let i = 0; i < outer.length; i++) {
@@ -180,7 +201,6 @@ function rasterizePolygonRings(terrain, rings) {
     }
     if (maxLat < -59) return;
 
-    // Antimeridian (±180°) kesintisini engelleyen sürekli halka projeksiyonu
     const projectedRings = [];
     let globalMinX = Infinity;
     let globalMaxX = -Infinity;
@@ -217,8 +237,7 @@ function rasterizePolygonRings(terrain, rings) {
         projectedRings.push(pts);
     }
 
-    if (projectedRings.length === 0) return;
-    if (globalMaxY < 0 || globalMinY >= H) return;
+    if (projectedRings.length === 0 || globalMaxY < 0 || globalMinY >= H) return;
 
     const minY = Math.max(0, Math.floor(globalMinY));
     const maxY = Math.min(H - 1, Math.ceil(globalMaxY));
@@ -231,9 +250,8 @@ function rasterizePolygonRings(terrain, rings) {
 
     for (let o = 0; o < offsets.length; o++) {
         const ox = offsets[o];
-
-        // Bu poligonun dış halka + göl boşluklarının kenar listesini düz dizide topla
         const edges = [];
+
         for (let r = 0; r < projectedRings.length; r++) {
             const pts = projectedRings[r];
             const count = pts.length / 2;
@@ -256,7 +274,6 @@ function rasterizePolygonRings(terrain, rings) {
         const edgeCount = edges.length / 4;
         if (edgeCount === 0) continue;
 
-        // Even-Odd Scanline Doldurma (piksel merkezi y + 0.5 -> sıfır köşe çift sayımı)
         for (let y = minY; y <= maxY; y++) {
             const sy = y + 0.5;
             xs.length = 0;
@@ -308,7 +325,6 @@ function rasterizeGeoJSON(terrain, geo) {
     }
 }
 
-// Dar stratejik boğazları saf JS ile açık tut (İstanbul, Çanakkale, Cebelitarık, Süveyş, Panama...)
 function carveWaterSegment(terrain, x0, y0, x1, y1, radius) {
     const dist = Math.hypot(x1 - x0, y1 - y0);
     const steps = Math.max(2, Math.ceil(dist * 2));
@@ -331,9 +347,7 @@ function carveWaterSegment(terrain, x0, y0, x1, y1, radius) {
                 if (nx < 0 || nx >= W) continue;
                 const ddx = nx - cx;
                 const ddy = ny - cy;
-                if (ddx * ddx + ddy * ddy <= r2) {
-                    terrain[row + nx] = 0;
-                }
+                if (ddx * ddx + ddy * ddy <= r2) terrain[row + nx] = 0;
             }
         }
     }
@@ -341,15 +355,15 @@ function carveWaterSegment(terrain, x0, y0, x1, y1, radius) {
 
 function ensureStrategicStraitsPureJS(terrain) {
     const straits = [
-        { radius: 1.35, pts: [[29.15, 41.27], [29.07, 41.10], [28.99, 40.96]] }, // İstanbul Boğazı
-        { radius: 1.35, pts: [[26.75, 40.44], [26.42, 40.16], [26.14, 39.96]] }, // Çanakkale Boğazı
-        { radius: 1.50, pts: [[-5.85, 35.94], [-5.55, 35.97], [-5.20, 36.02]] }, // Cebelitarık
-        { radius: 1.30, pts: [[32.30, 31.32], [32.35, 30.60], [32.56, 29.88]] }, // Süveyş Kanalı
-        { radius: 1.30, pts: [[-79.94, 9.42], [-79.72, 9.15], [-79.52, 8.88]] }, // Panama Kanalı
-        { radius: 1.40, pts: [[10.80, 56.10], [11.05, 55.35], [11.20, 54.65]] }, // Danimarka Boğazları
-        { radius: 1.50, pts: [[56.05, 26.52], [56.45, 26.58], [56.85, 26.25]] }, // Hürmüz
-        { radius: 1.50, pts: [[43.18, 12.82], [43.35, 12.56], [43.65, 12.25]] }, // Babülmendep
-        { radius: 1.50, pts: [[103.50, 1.32], [104.05, 1.15], [104.55, 1.30]] }  // Malakka
+        { radius: 1.35, pts: [[29.15, 41.27], [29.07, 41.10], [28.99, 40.96]] },
+        { radius: 1.35, pts: [[26.75, 40.44], [26.42, 40.16], [26.14, 39.96]] },
+        { radius: 1.50, pts: [[-5.85, 35.94], [-5.55, 35.97], [-5.20, 36.02]] },
+        { radius: 1.30, pts: [[32.30, 31.32], [32.35, 30.60], [32.56, 29.88]] },
+        { radius: 1.30, pts: [[-79.94, 9.42], [-79.72, 9.15], [-79.52, 8.88]] },
+        { radius: 1.40, pts: [[10.80, 56.10], [11.05, 55.35], [11.20, 54.65]] },
+        { radius: 1.50, pts: [[56.05, 26.52], [56.45, 26.58], [56.85, 26.25]] },
+        { radius: 1.50, pts: [[43.18, 12.82], [43.35, 12.56], [43.65, 12.25]] },
+        { radius: 1.50, pts: [[103.50, 1.32], [104.05, 1.15], [104.55, 1.30]] }
     ];
 
     for (let i = 0; i < straits.length; i++) {
@@ -365,7 +379,6 @@ function ensureStrategicStraitsPureJS(terrain) {
 // =========================================================================
 // 3. RLE SIKIŞTIRMA (İLK BAĞLANTI İÇİN ULTRA KÜÇÜK İKİLİ PAKET)
 // =========================================================================
-// Her kayıt 1 adet Uint32: ((count & 0xFFFFFF) << 8) | (value & 0xFF)
 function encodeRLEBuffer(uint8Arr) {
     const runs = [];
     const len = uint8Arr.length;
@@ -404,10 +417,8 @@ ensureStrategicStraitsPureJS(WORLD_TERRAIN);
 let TOTAL_WORLD_LAND = 0;
 for (let i = 0; i < SIZE; i++) TOTAL_WORLD_LAND += WORLD_TERRAIN[i];
 
-// Başlangıçta tüm istemcilere gönderilecek sıkıştırılmış harita tamponu
 const WORLD_TERRAIN_RLE = encodeRLEBuffer(WORLD_TERRAIN);
 
-// Paylaşımlı 3x3 kaba deniz navigasyon ızgarası (tüm odalar salt okunur kullanır)
 const WORLD_NAV_WATER = new Uint8Array(NAV_SIZE);
 const WORLD_NAV_PX = new Int32Array(NAV_SIZE);
 WORLD_NAV_PX.fill(-1);
@@ -445,10 +456,10 @@ for (let gy = 0; gy < NAV_H; gy++) {
 }
 
 console.log(
-    `[Harita] Hazır! ${W}x${H} | Kara: ${TOTAL_WORLD_LAND} px | RLE Boyutu: ${(WORLD_TERRAIN_RLE.length / 1024).toFixed(1)} KB | Süre: ${Date.now() - t0}ms`
+    `[Harita] Hazır! ${W}x${H} | Kara: ${TOTAL_WORLD_LAND} px | RLE: ${(WORLD_TERRAIN_RLE.length / 1024).toFixed(1)} KB | Süre: ${Date.now() - t0}ms`
 );
 
-// Tek iş parçacıklı Node.js üzerinde odalar arası paylaşılan sıfır-GC çalışma tamponları
+// Odalar arası paylaşılan sıfır-GC çalışma tamponları
 const SHARED_WAVE_STAMP = new Int32Array(SIZE);
 let sharedWaveStampSeq = 1;
 const SHARED_RING = new Int32Array(45000);
@@ -472,24 +483,30 @@ class GameRoom {
 
         this.phase = 'lobby'; // 'lobby' | 'spawn' | 'play' | 'ended'
         this.hostSocketId = null;
-        this.botCount = 60;
+
+        // Oda ayarları (Bot saldırganlığı lobide ve maç içinde canlı değişebilir)
+        this.settings = {
+            botCount: 60,
+            botAggression: 0.50 // 0.0 (Pasif) .. 1.0 (Kaos)
+        };
 
         // Lobi oyuncuları: Map<socketId, { socketId, name, color, nationId }>
         this.players = new Map();
 
-        // Oda başına sadece 780 KB owner dizisi
+        // Oda harita bellek tamponları (asla tüm harita taraması yapılmaz)
         this.owner = new Uint8Array(SIZE);
         this.borderPos = new Int32Array(SIZE);
         this.borderPos.fill(-1);
 
-        // Sadece son yayından beri değişen piksel indeksleri
+        // Sadece bu tick'te değişen piksel indeksleri
         this.pendingDirty = [];
-
-        this.nations = [null]; // 1-indexed (Uint8: max 255)
+        this.nations = [null]; // 1-indexed
         this.waves = [];
         this.boats = [];
         this.nextBoatId = 1;
+        this.hadBoatsLastEmit = false;
 
+        this.tickCounter = 0;
         this.lobbyTimer = 0;
         this.spawnTimer = 0;
         this.incomeTimer = 0;
@@ -515,19 +532,16 @@ class GameRoom {
 
         socket.join(this.code);
 
-        // Eğer oda spawn aşamasındaysa yeni gelen oyuncuya hemen ülke slotu aç
         if (this.phase === 'spawn' && this.nations.length < MAX_NATIONS_PER_ROOM) {
             const nid = this.createNation(player.name, player.color, false, socket.id);
             player.nationId = nid;
             this.broadcastNationsMeta();
         }
 
-        // Genel odada 2+ kişi olunca otomatik geri sayım başlat
         if (this.isPublic && this.phase === 'lobby' && this.players.size >= 2 && this.lobbyTimer <= 0) {
             this.lobbyTimer = PUBLIC_LOBBY_AUTOSTART_SEC;
         }
 
-        // Yeni bağlanan oyuncuya sıkıştırılmış başlangıç durumunu gönder
         this.sendFullSyncTo(socket);
         this.broadcastLobbyState();
     }
@@ -538,7 +552,7 @@ class GameRoom {
 
         this.players.delete(socketId);
 
-        // Oyun sürüyorsa oyuncunun ülkesini bot devralsın!
+        // Bağlantısı kopan oyuncunun ülkesini bot devralır
         if ((this.phase === 'play' || this.phase === 'spawn') && player.nationId > 0) {
             const nat = this.nations[player.nationId];
             if (nat && nat.alive) {
@@ -550,10 +564,12 @@ class GameRoom {
             }
         }
 
-        // Host çıktıysa sıradaki insan oyuncuyu host yap
         if (this.hostSocketId === socketId) {
             const next = this.players.keys().next();
             this.hostSocketId = next.done ? null : next.value;
+            if (this.hostSocketId) {
+                this.io.to(this.code).emit('host_changed', this.hostSocketId);
+            }
         }
 
         if (this.players.size === 0) {
@@ -568,13 +584,47 @@ class GameRoom {
         const allowed = [35, 60, 74];
         const parsed = Number(count);
         if (allowed.includes(parsed)) {
-            this.botCount = parsed;
+            this.settings.botCount = parsed;
             this.broadcastLobbyState();
+            this.broadcastSettings();
         }
     }
 
+    // Lobide ve maç içinde canlı olarak Bot Saldırganlığını güncelle (0.0 .. 1.0)
+    setBotAggression(socketId, value) {
+        if (socketId !== this.hostSocketId) return;
+        const agg = clampAggression(value);
+        if (this.settings.botAggression === agg) return;
+        this.settings.botAggression = agg;
+
+        // Mevcut botların bekleme süresini yeni saldırganlığa anında uyarla
+        if (this.phase === 'play') {
+            for (let i = 1; i < this.nations.length; i++) {
+                const n = this.nations[i];
+                if (n && n.alive && n.isBot) {
+                    n.aiCd = Math.min(n.aiCd, this.computeBotCooldown(agg));
+                }
+            }
+        }
+
+        this.broadcastSettings();
+        if (this.phase === 'lobby') {
+            this.broadcastLobbyState();
+        } else if (this.phase === 'play') {
+            const pct = Math.round(agg * 100);
+            this.io.to(this.code).emit('room_notice', `Bot Saldırganlığı güncellendi: %${pct} (${getAggressionLabel(agg)})`);
+        }
+    }
+
+    broadcastSettings() {
+        this.io.to(this.code).emit('settings_update', {
+            botCount: this.settings.botCount,
+            botAggression: this.settings.botAggression
+        });
+    }
+
     // ---------------------------------------------------------------------
-    // AŞAMA GEÇİŞLERİ (LOBBY -> SPAWN 10sn -> PLAY -> REMATCH)
+    // AŞAMA GEÇİŞLERİ (LOBBY -> SPAWN 10sn -> PLAY -> LOBBY)
     // ---------------------------------------------------------------------
     startSpawnPhase(requesterSocketId) {
         if (this.phase !== 'lobby') return;
@@ -585,6 +635,7 @@ class GameRoom {
         this.spawnTimer = SPAWN_DURATION_SEC;
         this.lobbyTimer = 0;
         this.incomeTimer = 0;
+        this.tickCounter = 0;
         this.winnerInfo = null;
 
         this.owner.fill(0);
@@ -593,8 +644,8 @@ class GameRoom {
         this.nations = [null];
         this.waves = [];
         this.boats = [];
+        this.hadBoatsLastEmit = false;
 
-        // Her insan oyuncu için ülke oluştur
         for (const p of this.players.values()) {
             const nid = this.createNation(p.name, p.color, false, p.socketId);
             p.nationId = nid;
@@ -604,7 +655,8 @@ class GameRoom {
             phase: 'spawn',
             timer: Math.ceil(this.spawnTimer),
             ownerRle: encodeRLEBuffer(this.owner),
-            nationsMeta: this.serializeNationsMeta()
+            nationsMeta: this.serializeNationsMeta(),
+            settings: this.settings
         });
         this.broadcastLobbyState();
     }
@@ -618,7 +670,6 @@ class GameRoom {
     beginMatch() {
         if (this.phase !== 'spawn') return;
 
-        // Yerini seçmeyen gerçek oyuncuları rastgele gerçek kara noktalarına yerleştir
         const humanCoords = [];
         for (const p of this.players.values()) {
             const nat = this.nations[p.nationId];
@@ -633,14 +684,13 @@ class GameRoom {
             if (nat.spawnPt) humanCoords.push(nat.spawnPt);
         }
 
-        // Kalan boş gerçek ülke konumlarını yapay zeka (Bot) ülkelerle doldur
         const usedNames = new Set();
         for (const p of this.players.values()) usedNames.add(p.name.toLowerCase());
 
         let botsSpawned = 0;
         let colorIdx = 0;
 
-        for (let i = 0; i < REAL_COUNTRIES.length && botsSpawned < this.botCount; i++) {
+        for (let i = 0; i < REAL_COUNTRIES.length && botsSpawned < this.settings.botCount; i++) {
             if (this.nations.length >= MAX_NATIONS_PER_ROOM) break;
             const c = REAL_COUNTRIES[i];
             if (usedNames.has(c.name.toLowerCase())) continue;
@@ -649,7 +699,6 @@ class GameRoom {
             const landPt = this.findNearestLandSpiral(proj.x, proj.y, 12);
             if (!landPt) continue;
 
-            // İnsan oyuncuların başlangıç noktalarının dibine bot doğurma
             let tooClose = false;
             for (let h = 0; h < humanCoords.length; h++) {
                 if (Math.hypot(landPt.x - humanCoords[h].x, landPt.y - humanCoords[h].y) < 16) {
@@ -675,14 +724,15 @@ class GameRoom {
         }
 
         this.phase = 'play';
-        this.pendingDirty.length = 0; // Başlangıçta temiz RLE yollanacağı için birikmiş deltalara gerek yok
+        this.pendingDirty.length = 0;
 
         this.io.to(this.code).emit('phase_change', {
             phase: 'play',
             ownerRle: encodeRLEBuffer(this.owner),
-            nationsMeta: this.serializeNationsMeta()
+            nationsMeta: this.serializeNationsMeta(),
+            settings: this.settings
         });
-        this.broadcastTickPayload(true);
+        this.emitStatsSnapshot(true);
     }
 
     returnToLobby(requesterSocketId) {
@@ -697,18 +747,20 @@ class GameRoom {
         this.nations = [null];
         this.waves = [];
         this.boats = [];
+        this.hadBoatsLastEmit = false;
         for (const p of this.players.values()) p.nationId = 0;
 
         this.io.to(this.code).emit('phase_change', {
             phase: 'lobby',
             ownerRle: encodeRLEBuffer(this.owner),
-            nationsMeta: []
+            nationsMeta: [],
+            settings: this.settings
         });
         this.broadcastLobbyState();
     }
 
     // ---------------------------------------------------------------------
-    // ÜLKE, SINIR VE HARİTA YARDIMCILARI (O(1))
+    // ÜLKE VE O(1) AKTİF SINIR LİSTESİ (borderSet) YÖNETİMİ
     // ---------------------------------------------------------------------
     createNation(name, color, isBot, socketId) {
         const id = this.nations.length;
@@ -730,9 +782,10 @@ class GameRoom {
             cy: 0,
             labelX: 0,
             labelY: 0,
+            // O(1) aktif dış sınır pikselleri dizisi
             borders: new Int32Array(256),
             borderLen: 0,
-            aiCd: 0.4 + Math.random() * 1.1
+            aiCd: 0.35 + Math.random() * 0.9
         });
         return id;
     }
@@ -816,6 +869,7 @@ class GameRoom {
             }
         }
 
+        // Yalnızca bu piksel ve 4 komşusunun sınır durumunu O(1) güncelle
         this.refreshBorderStatus(idx);
         if (x > 0) this.refreshBorderStatus(idx - 1);
         if (x < W - 1) this.refreshBorderStatus(idx + 1);
@@ -939,7 +993,7 @@ class GameRoom {
     }
 
     // ---------------------------------------------------------------------
-    // OYUNCU KOMUTLARI (spawn_point, attack, boat)
+    // OYUNCU KOMUTLARI (< 1 ms TEPKİ - SIFIR TAM HARİTA TARAMASI)
     // ---------------------------------------------------------------------
     handleSpawnPoint(socketId, x, y) {
         if (this.phase !== 'spawn') return;
@@ -953,11 +1007,8 @@ class GameRoom {
         if (mx < 2 || mx >= W - 2 || my < 2 || my >= H - 2) return;
 
         const idx = my * W + mx;
-        if (WORLD_TERRAIN[idx] !== 1 || (this.owner[idx] !== 0 && this.owner[idx] !== nat.id)) {
-            return;
-        }
+        if (WORLD_TERRAIN[idx] !== 1 || (this.owner[idx] !== 0 && this.owner[idx] !== nat.id)) return;
 
-        // Eski başlangıç noktasını temizle
         if (nat.placed && nat.spawnPt) {
             const ox = nat.spawnPt.x;
             const oy = nat.spawnPt.y;
@@ -976,6 +1027,8 @@ class GameRoom {
 
         if (this.claimCircle(nat.id, mx, my, 4, false) > 0) {
             nat.spawnPt = { x: mx, y: my };
+            // Spawn seçimi anında binary delta olarak yayınlansın
+            this.emitPixelDelta();
         }
     }
 
@@ -986,7 +1039,7 @@ class GameRoom {
         const tid = Math.floor(Number(targetId));
         const clampedPct = Math.max(1, Math.min(100, Math.floor(Number(pct) || 25)));
         if (tid < 0 || tid >= this.nations.length) return;
-        this.launchAttack(p.nationId, tid, clampedPct);
+        this.launchAttack(p.nationId, tid, clampedPct, true);
     }
 
     handleBoatCommand(socketId, x, y, pct) {
@@ -997,12 +1050,32 @@ class GameRoom {
         const my = Math.floor(Number(y));
         const clampedPct = Math.max(1, Math.min(100, Math.floor(Number(pct) || 25)));
         if (mx < 0 || mx >= W || my < 0 || my >= H) return;
-        this.launchBoat(p.nationId, mx, my, clampedPct);
+        if (this.launchBoat(p.nationId, mx, my, clampedPct)) {
+            this.emitBoatsSnapshot();
+        }
     }
 
     // ---------------------------------------------------------------------
-    // TAM CEPHE (FULL-FRONTLINE) KATMANLI GENİŞLEME MOTORU
+    // TAM CEPHE GENİŞLEMESİ (SADECE AKTİF borderSet ÜZERİNDEN < 1 ms)
     // ---------------------------------------------------------------------
+    hasBorderContact(attackerId, targetId) {
+        const atk = this.nations[attackerId];
+        if (!atk || !atk.alive || atk.borderLen === 0) return false;
+        const borders = atk.borders;
+        const bLen = atk.borderLen;
+        for (let i = 0; i < bLen; i++) {
+            const idx = borders[i];
+            if (this.owner[idx] !== attackerId) continue;
+            const x = idx % W;
+            const y = (idx / W) | 0;
+            if (x > 0 && WORLD_TERRAIN[idx - 1] === 1 && this.owner[idx - 1] === targetId) return true;
+            if (x < W - 1 && WORLD_TERRAIN[idx + 1] === 1 && this.owner[idx + 1] === targetId) return true;
+            if (y > 0 && WORLD_TERRAIN[idx - W] === 1 && this.owner[idx - W] === targetId) return true;
+            if (y < H - 1 && WORLD_TERRAIN[idx + W] === 1 && this.owner[idx + W] === targetId) return true;
+        }
+        return false;
+    }
+
     collectFrontlineRing(attackerId, targetId, use8) {
         const atk = this.nations[attackerId];
         if (!atk || !atk.alive || atk.borderLen === 0) return 0;
@@ -1084,39 +1157,48 @@ class GameRoom {
         return ringLen;
     }
 
-    launchAttack(attackerId, targetId, pct) {
+    launchAttack(attackerId, targetId, pct, isImmediateHuman = false) {
         const atk = this.nations[attackerId];
         if (!atk || !atk.alive || atk.troops < 1 || attackerId === targetId) return false;
 
         const sendTroops = Math.min(atk.troops, Math.max(1, Math.floor(atk.troops * (pct / 100))));
 
-        // Aynı cepheye mevcut saldırı sürüyorsa gücünü artır
+        // Mevcut cephe dalgası varsa gücünü ekle
         for (let i = 0; i < this.waves.length; i++) {
             const wv = this.waves[i];
             if (wv.attackerId === attackerId && wv.targetId === targetId) {
                 atk.troops -= sendTroops;
                 wv.troops += sendTroops;
+                if (isImmediateHuman) wv.ringAccum = Math.max(wv.ringAccum, 1.0);
                 return true;
             }
         }
 
-        // Ortak sınır yoksa saldırı başlatma
-        if (this.collectFrontlineRing(attackerId, targetId, false) === 0) return false;
+        // O(borderLen) anlık temas kontrolü (< 1 ms)
+        if (!this.hasBorderContact(attackerId, targetId)) return false;
 
         atk.troops -= sendTroops;
-        this.waves.push({
+        const wv = {
             attackerId,
             targetId,
             troops: sendTroops,
-            ringAccum: 0.75,
+            // İnsan oyuncu tıkladığında ilk halka sıradaki tick'te gecikmeden başlar
+            ringAccum: isImmediateHuman ? 1.0 : 0.72,
             diagAccum: 0.0,
-            ringsDone: 0
-        });
+            ringsDone: 0,
+            priority: !atk.isBot ? 1 : 0
+        };
+
+        // İnsan oyuncu dalgalarını listenin önüne koy ki piksel bütçesinde öncelikli işlensin
+        if (wv.priority === 1) this.waves.unshift(wv);
+        else this.waves.push(wv);
         return true;
     }
 
     stepWaves(dt) {
-        for (let i = this.waves.length - 1; i >= 0; i--) {
+        let pixelBudgetUsed = 0;
+
+        for (let i = 0; i < this.waves.length; i++) {
             const wv = this.waves[i];
             const atk = this.nations[wv.attackerId];
             const def = wv.targetId > 0 ? this.nations[wv.targetId] : null;
@@ -1124,6 +1206,12 @@ class GameRoom {
             if (!atk || !atk.alive || wv.troops < 0.5 || (def && !def.alive)) {
                 if (atk && atk.alive && wv.troops > 0) atk.troops += wv.troops;
                 this.waves.splice(i, 1);
+                i--;
+                continue;
+            }
+
+            // CPU kilidini önlemek için tick başına piksel bütçesi dolduysa bot dalgalarını bir sonraki tick'e bırak
+            if (wv.priority === 0 && pixelBudgetUsed >= MAX_PIXELS_PER_TICK) {
                 continue;
             }
 
@@ -1132,7 +1220,6 @@ class GameRoom {
             let defLossPerPx = 0;
 
             if (!def) {
-                // 1200x650 haritada dengeli, akıcı boş toprak genişlemesi
                 ringsPerSec = Math.min(7.2, 3.6 + Math.log10(wv.troops + 10) * 0.85);
                 atkCostPerPx = 0.95;
             } else {
@@ -1159,7 +1246,7 @@ class GameRoom {
             if (wv.ringAccum < 1.0) continue;
             wv.ringAccum = Math.min(0.95, wv.ringAccum - 1.0);
 
-            // Yuvarlak/organik daire geometrisi için sqrt(2)-1 ritmi
+            // Yuvarlak/organik genişleme ritmi: sqrt(2) - 1 ≈ 0.41421356
             wv.diagAccum += 0.41421356;
             const use8 = wv.diagAccum >= 1.0;
             if (use8) wv.diagAccum -= 1.0;
@@ -1168,6 +1255,7 @@ class GameRoom {
             if (ringLen === 0) {
                 atk.troops += wv.troops;
                 this.waves.splice(i, 1);
+                i--;
                 continue;
             }
 
@@ -1177,27 +1265,34 @@ class GameRoom {
                 for (let k = 0; k < ringLen; k++) {
                     this.setCellOwner(SHARED_RING[k], wv.attackerId);
                 }
+                pixelBudgetUsed += ringLen;
                 wv.troops = Math.max(0, wv.troops - ringCost);
                 if (def) def.troops = Math.max(0, def.troops - ringLen * defLossPerPx);
                 wv.ringsDone++;
-                if (wv.troops < 0.5) this.waves.splice(i, 1);
+                if (wv.troops < 0.5) {
+                    this.waves.splice(i, 1);
+                    i--;
+                }
             } else if (wv.troops >= ringCost * 0.45) {
                 const ratio = wv.troops / ringCost;
                 for (let k = 0; k < ringLen; k++) {
                     this.setCellOwner(SHARED_RING[k], wv.attackerId);
                 }
+                pixelBudgetUsed += ringLen;
                 if (def) def.troops = Math.max(0, def.troops - ringLen * defLossPerPx * ratio);
                 wv.troops = 0;
                 this.waves.splice(i, 1);
+                i--;
             } else if (wv.ringsDone === 0 && def) {
-                // Çok küçük ordu güçlü düşmana çarptı -> cephede yıpratma hasarı verip tüken
                 const dmg = Math.min(def.troops, wv.troops * 0.72);
                 def.troops = Math.max(0, def.troops - dmg);
                 wv.troops = 0;
                 this.waves.splice(i, 1);
+                i--;
             } else {
                 atk.troops += wv.troops;
                 this.waves.splice(i, 1);
+                i--;
             }
         }
     }
@@ -1440,11 +1535,11 @@ class GameRoom {
         const remaining = Math.max(1, Math.floor(boat.troops * 0.92));
         nat.troops += remaining;
         const pct = Math.min(100, Math.max(1, Math.round((remaining / Math.max(1, nat.troops)) * 100)));
-        this.launchAttack(boat.ownerId, targetOwner, pct);
+        this.launchAttack(boat.ownerId, targetOwner, pct, !nat.isBot);
     }
 
     stepBoats(dt) {
-        const speed = 46 * dt; // 1200x650 haritada rahat takip edilen hız
+        const speed = 48 * dt;
 
         for (let i = this.boats.length - 1; i >= 0; i--) {
             const b = this.boats[i];
@@ -1495,7 +1590,7 @@ class GameRoom {
     }
 
     // ---------------------------------------------------------------------
-    // EKONOMİ (0.8s GELİR + FAİZ) VE YAPAY ZEKA BOTLARI
+    // EKONOMİ (0.8s GELİR + FAİZ) VE SALDIRGANLIK TABANLI BOT YAPAY ZEKASI
     // ---------------------------------------------------------------------
     stepIncomeTick() {
         let aliveCount = 0;
@@ -1525,7 +1620,6 @@ class GameRoom {
             this.refreshLabelAnchor(n);
         }
 
-        // Zafer kontrolü (tek ülke kaldı veya %90+ dünya hakimiyeti)
         if (this.phase === 'play' && topNation && (aliveCount <= 1 || topNation.tiles / TOTAL_WORLD_LAND >= 0.90)) {
             this.phase = 'ended';
             this.winnerInfo = {
@@ -1539,23 +1633,32 @@ class GameRoom {
         }
     }
 
+    computeBotCooldown(agg) {
+        if (agg <= 0) return 1.1 + Math.random() * 1.0;        // Pasif: sadece boş yayılım temposu
+        if (agg <= 0.40) return 2.1 + Math.random() * 1.6;     // Sakin (%1-%40): seyrek karar
+        if (agg <= 0.75) return 0.9 + Math.random() * 1.1;     // Dengeli (%41-%75): normal tempo
+        return 0.35 + Math.random() * 0.55;                    // Agresif / Kaos (%76-%100): çok seri
+    }
+
     stepBots(dt) {
+        const agg = this.settings.botAggression; // 0.0 .. 1.0
+
         for (let i = 1; i < this.nations.length; i++) {
             const bot = this.nations[i];
             if (!bot || !bot.alive || !bot.isBot || bot.borderLen === 0) continue;
 
             bot.aiCd -= dt;
             if (bot.aiCd > 0) continue;
-            bot.aiCd = 0.85 + Math.random() * 1.25;
+            bot.aiCd = this.computeBotCooldown(agg);
 
             const maxCap = bot.tiles * 100;
-            if (bot.troops < 40) continue;
+            if (bot.troops < 35) continue;
 
             let hasNeutral = false;
             let bestEnemy = 0;
             let bestEnemyScore = Infinity;
 
-            const samples = Math.min(26, bot.borderLen);
+            const samples = Math.min(24, bot.borderLen);
             for (let s = 0; s < samples; s++) {
                 const idx = bot.borders[(Math.random() * bot.borderLen) | 0];
                 const x = idx % W;
@@ -1572,7 +1675,7 @@ class GameRoom {
                     const oid = this.owner[nb];
                     if (oid === 0) {
                         hasNeutral = true;
-                    } else if (oid !== bot.id) {
+                    } else if (oid !== bot.id && agg > 0) {
                         const enemy = this.nations[oid];
                         if (enemy && enemy.alive) {
                             const score = enemy.troops * (0.85 + Math.random() * 0.35);
@@ -1585,31 +1688,84 @@ class GameRoom {
                 }
             }
 
+            // 1) Boş topraklara yayılma (tüm saldırganlık seviyelerinde aktif)
             if (hasNeutral) {
-                const pct = 20 + Math.floor(Math.random() * 16);
-                this.launchAttack(bot.id, 0, pct);
+                const neutralPct = agg >= 0.76
+                    ? 24 + Math.floor(Math.random() * 14)
+                    : 18 + Math.floor(Math.random() * 14);
+                this.launchAttack(bot.id, 0, neutralPct, false);
                 continue;
             }
 
+            // %0 (Pasif): Boş toprak bittikten sonra başka ülkelere/oyunculara ASLA saldırmaz
+            if (agg <= 0) continue;
+
+            // 2) Komşu ülkelere saldırı kararları (saldırganlık seviyesine göre belirgin fark)
             if (bestEnemy > 0) {
                 const enemy = this.nations[bestEnemy];
-                if (bot.troops > maxCap * 0.54 || bot.troops > enemy.troops * 0.92 || Math.random() < 0.13) {
-                    const pct = 15 + Math.floor(Math.random() * 21);
-                    this.launchAttack(bot.id, bestEnemy, pct);
+                let shouldAttack = false;
+                let sendPct = 20;
+
+                if (agg <= 0.40) {
+                    // SAKİN (%1 - %40): Yalnızca çok daha zayıf komşulara küçük %10-%20 oranla saldır
+                    const ratioThreshold = 1.95 - (agg / 0.40) * 0.45; // 1.95x .. 1.50x üstünlük şartı
+                    if (bot.troops > enemy.troops * ratioThreshold && bot.troops > maxCap * 0.45) {
+                        shouldAttack = Math.random() < (0.25 + agg * 0.9);
+                        sendPct = 10 + Math.floor(Math.random() * 11); // %10 - %20
+                    }
+                } else if (agg <= 0.75) {
+                    // DENGELİ (%41 - %75): Normal Territorial.io temposu (%20 - %35)
+                    const t = (agg - 0.40) / 0.35; // 0..1
+                    shouldAttack =
+                        bot.troops > maxCap * (0.62 - t * 0.14) ||
+                        bot.troops > enemy.troops * (1.15 - t * 0.25) ||
+                        Math.random() < (0.08 + t * 0.12);
+                    sendPct = 20 + Math.floor(Math.random() * 16); // %20 - %35
+                } else {
+                    // AGRESİF / KAOS (%76 - %100): Eşit veya biraz güçlü rakiplere bile %30-%50 ile dal
+                    const t = (agg - 0.75) / 0.25; // 0..1
+                    shouldAttack =
+                        bot.troops > maxCap * (0.36 - t * 0.14) ||
+                        bot.troops > enemy.troops * (0.90 - t * 0.28) ||
+                        Math.random() < (0.26 + t * 0.34);
+                    sendPct = 30 + Math.floor(Math.random() * 21); // %30 - %50
+                }
+
+                if (shouldAttack) {
+                    this.launchAttack(bot.id, bestEnemy, sendPct, false);
                     continue;
                 }
             }
 
-            if (bot.troops > 550 && this.boats.length < 24 && Math.random() < 0.08) {
+            // 3) Deniz aşırı nakil teknesi çıkarmaları (saldırganlığa göre ölçekli)
+            let boatChance = 0;
+            let boatPct = 20;
+            let boatLimit = 22;
+
+            if (agg <= 0.40) {
+                boatChance = 0.015 * (agg / 0.40);
+                boatPct = 15;
+                boatLimit = 10;
+            } else if (agg <= 0.75) {
+                boatChance = 0.07;
+                boatPct = 24;
+                boatLimit = 24;
+            } else {
+                boatChance = 0.18 + ((agg - 0.75) / 0.25) * 0.14;
+                boatPct = 34;
+                boatLimit = 42;
+            }
+
+            if (bot.troops > 480 && this.boats.length < boatLimit && Math.random() < boatChance) {
                 const bx = bot.cx || 600;
                 const by = bot.cy || 325;
                 for (let t = 0; t < 8; t++) {
-                    const tx = Math.max(12, Math.min(W - 13, Math.round(bx + (Math.random() - 0.5) * 320)));
-                    const ty = Math.max(12, Math.min(H - 13, Math.round(by + (Math.random() - 0.5) * 220)));
+                    const tx = Math.max(12, Math.min(W - 13, Math.round(bx + (Math.random() - 0.5) * 340)));
+                    const ty = Math.max(12, Math.min(H - 13, Math.round(by + (Math.random() - 0.5) * 230)));
                     const tidx = ty * W + tx;
                     if (WORLD_TERRAIN[tidx] === 1 && this.owner[tidx] !== bot.id) {
                         if (this.findNearestWaterPx(tx, ty, 8)) {
-                            if (this.launchBoat(bot.id, tx, ty, 20)) break;
+                            if (this.launchBoat(bot.id, tx, ty, boatPct)) break;
                         }
                     }
                 }
@@ -1618,7 +1774,7 @@ class GameRoom {
     }
 
     // ---------------------------------------------------------------------
-    // ANA TİK VE KOMPAKT DELTA PAKETLEME (12 Hz)
+    // ANA TİK VE HAM BİNARY (32-BIT) DELTA YAYINI (14 Hz / 3.5 Hz)
     // ---------------------------------------------------------------------
     tick() {
         if (this.players.size === 0) return;
@@ -1631,9 +1787,7 @@ class GameRoom {
                     this.lastBroadcastSec = sec;
                     this.broadcastLobbyState();
                 }
-                if (this.lobbyTimer <= 0) {
-                    this.startSpawnPhase(null);
-                }
+                if (this.lobbyTimer <= 0) this.startSpawnPhase(null);
             }
             return;
         }
@@ -1646,15 +1800,16 @@ class GameRoom {
                 this.io.to(this.code).emit('spawn_timer', sec);
             }
             if (this.pendingDirty.length > 0) {
-                this.broadcastTickPayload(false);
+                this.emitPixelDelta();
+                this.emitStatsSnapshot(false);
             }
-            if (this.spawnTimer <= 0) {
-                this.beginMatch();
-            }
+            if (this.spawnTimer <= 0) this.beginMatch();
             return;
         }
 
         if (this.phase === 'play') {
+            this.tickCounter++;
+
             this.stepWaves(FIXED_DT);
             this.stepBoats(FIXED_DT);
             this.stepBots(FIXED_DT);
@@ -1667,15 +1822,28 @@ class GameRoom {
                 incomeTicked = true;
             }
 
-            this.broadcastTickPayload(incomeTicked);
+            // 1) Değişen pikselleri anında ham 32-bit binary ArrayBuffer olarak yolla
+            this.emitPixelDelta();
+
+            // 2) Aktif nakil teknelerini 7 Hz'de yolla (aktif tekne yoksa sıfır paket)
+            if (this.tickCounter % BOATS_EVERY_N_TICKS === 0) {
+                if (this.boats.length > 0 || this.hadBoatsLastEmit) {
+                    this.emitBoatsSnapshot();
+                }
+            }
+
+            // 3) Ülke asker sayıları & skor tablosunu saniyede ~3.5 kez yolla
+            if (incomeTicked || this.tickCounter % STATS_EVERY_N_TICKS === 0) {
+                this.emitStatsSnapshot(incomeTicked);
+            }
         }
     }
 
-    packDirtyDeltaBuffer() {
+    // Ham Uint32Array (Buffer): packed = (pixelIndex << 10) | ownerId
+    emitPixelDelta() {
         const list = this.pendingDirty;
-        if (list.length === 0) return null;
+        if (list.length === 0) return;
 
-        // Aynı tikte birden fazla değişen pikseli tekilleştir (son değer geçerli)
         const stamp = ++sharedDedupSeq;
         const unique = [];
         for (let i = 0; i < list.length; i++) {
@@ -1687,19 +1855,36 @@ class GameRoom {
         }
         list.length = 0;
 
-        // Her değişiklik 4 bayt: ((pikselIndex & 0xFFFFFF) << 8) | (yeniSahipId & 0xFF)
-        const arr = new Uint32Array(unique.length);
+        if (unique.length === 0) return;
+
+        const packedArr = new Uint32Array(unique.length);
         for (let i = 0; i < unique.length; i++) {
             const idx = unique[i];
-            arr[i] = ((idx << 8) | this.owner[idx]) >>> 0;
+            packedArr[i] = ((idx << 10) | (this.owner[idx] & 0x3FF)) >>> 0;
         }
-        return Buffer.from(arr.buffer, arr.byteOffset, arr.byteLength);
+
+        const buf = Buffer.from(packedArr.buffer, packedArr.byteOffset, packedArr.byteLength);
+        this.io.to(this.code).emit('px', buf);
     }
 
-    broadcastTickPayload(incomeTicked) {
-        const deltaBuf = this.packDirtyDeltaBuffer();
+    emitBoatsSnapshot() {
+        this.hadBoatsLastEmit = this.boats.length > 0;
+        const boatsData = [];
+        for (let i = 0; i < this.boats.length; i++) {
+            const b = this.boats[i];
+            boatsData.push([
+                b.id,
+                b.ownerId,
+                Math.round(b.x * 10) / 10,
+                Math.round(b.y * 10) / 10,
+                Math.floor(b.troops),
+                Math.round(b.angle * 100) / 100
+            ]);
+        }
+        this.io.to(this.code).emit('boats', boatsData);
+    }
 
-        // Canlı ülkelerin dinamik istatistikleri (ultra kompakt dizi)
+    emitStatsSnapshot(incomeTicked) {
         const nationStats = [];
         for (let i = 1; i < this.nations.length; i++) {
             const n = this.nations[i];
@@ -1713,24 +1898,8 @@ class GameRoom {
                 Math.floor(n.lastGain)
             ]);
         }
-
-        const boatsData = [];
-        for (let i = 0; i < this.boats.length; i++) {
-            const b = this.boats[i];
-            boatsData.push([
-                b.id,
-                b.ownerId,
-                Math.round(b.x * 10) / 10,
-                Math.round(b.y * 10) / 10,
-                Math.floor(b.troops),
-                Math.round(b.angle * 100) / 100
-            ]);
-        }
-
-        this.io.to(this.code).emit('tick', {
-            d: deltaBuf,
+        this.io.to(this.code).emit('stats', {
             n: nationStats,
-            b: boatsData,
             p: Math.min(1, this.incomeTimer / INCOME_INTERVAL),
             inc: incomeTicked ? 1 : 0
         });
@@ -1770,7 +1939,7 @@ class GameRoom {
             isPublic: this.isPublic,
             phase: this.phase,
             hostSocketId: this.hostSocketId,
-            botCount: this.botCount,
+            settings: this.settings,
             lobbyTimer: Math.max(0, Math.ceil(this.lobbyTimer)),
             players: playersList
         });
@@ -1785,7 +1954,7 @@ class GameRoom {
             mySocketId: socket.id,
             myNationId: player ? player.nationId : 0,
             hostSocketId: this.hostSocketId,
-            botCount: this.botCount,
+            settings: this.settings,
             spawnTimer: Math.max(0, Math.ceil(this.spawnTimer)),
             width: W,
             height: H,
@@ -1798,26 +1967,28 @@ class GameRoom {
 }
 
 // =========================================================================
-// 6. EXPRESS & SOCKET.IO SUNUCUSU VE ODA YÖNETİCİSİ
+// 6. EXPRESS & WEBSOCKET-ONLY SOCKET.IO SUNUCUSU
 // =========================================================================
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
+    // HTTP polling tamamen devre dışı; yalnızca düşük gecikmeli ham WebSocket
+    transports: ['websocket'],
+    allowUpgrades: false,
+    perMessageDeflate: false,
     maxHttpBufferSize: 1e6,
     pingInterval: 20000,
     pingTimeout: 20000
 });
 
-// public klasörünü statik servis et
 app.use(express.static(path.join(__dirname, 'public')));
 
-// Render health check endpoint
 app.get('/health', (_req, res) => {
-    res.json({ ok: true, rooms: rooms.size, map: `${W}x${H}` });
+    res.json({ ok: true, rooms: rooms.size, map: `${W}x${H}`, tickRate: TICK_RATE });
 });
 
-const rooms = new Map(); // Map<roomCode, GameRoom>
-const socketRoom = new Map(); // Map<socketId, roomCode>
+const rooms = new Map();
+const socketRoom = new Map();
 
 function generateRoomCode() {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -1851,7 +2022,7 @@ function leaveCurrentRoom(socket) {
 }
 
 io.on('connection', (socket) => {
-    // Bağlanır bağlanmaz RLE sıkıştırılmış temel dünya kara haritasını gönder (1 kez)
+    // İlk bağlantıda tek seferlik RLE dünya kara haritası
     socket.emit('terrain_init', {
         width: W,
         height: H,
@@ -1859,7 +2030,11 @@ io.on('connection', (socket) => {
         terrainRle: WORLD_TERRAIN_RLE
     });
 
-    // Hızlı Oyna (Genel Oda)
+    // Hafif canlı Ping (ms) ölçümü
+    socket.on('ping_check', (clientTs) => {
+        socket.emit('pong_check', clientTs);
+    });
+
     socket.on('quick_play', ({ name, color } = {}) => {
         leaveCurrentRoom(socket);
         const room = findOrCreatePublicRoom();
@@ -1867,17 +2042,18 @@ io.on('connection', (socket) => {
         room.addPlayer(socket, name, color);
     });
 
-    // Özel Oda Kur
-    socket.on('create_room', ({ name, color } = {}) => {
+    socket.on('create_room', ({ name, color, botAggression } = {}) => {
         leaveCurrentRoom(socket);
         const code = generateRoomCode();
         const room = new GameRoom(code, false, io);
+        if (botAggression !== undefined) {
+            room.settings.botAggression = clampAggression(botAggression);
+        }
         rooms.set(code, room);
         socketRoom.set(socket.id, code);
         room.addPlayer(socket, name, color);
     });
 
-    // Kodla Odaya Katıl
     socket.on('join_room', ({ code, name, color } = {}) => {
         const cleanCode = String(code || '').trim().toUpperCase();
         const room = rooms.get(cleanCode);
@@ -1886,7 +2062,7 @@ io.on('connection', (socket) => {
             return;
         }
         if (room.phase === 'play' || room.phase === 'ended') {
-            socket.emit('error_msg', 'Bu odada maç zaten başlamış. Yeni maç bekleyebilir veya başka odaya girebilirsin.');
+            socket.emit('error_msg', 'Bu odada maç zaten başlamış.');
             return;
         }
         if (room.getHumanCount() >= 32) {
@@ -1898,48 +2074,45 @@ io.on('connection', (socket) => {
         room.addPlayer(socket, name, color);
     });
 
-    // Odadan Çık
     socket.on('leave_room', () => {
         leaveCurrentRoom(socket);
     });
 
-    // Host: Bot sayısını ayarla
     socket.on('set_bot_count', (count) => {
         const room = rooms.get(socketRoom.get(socket.id));
         if (room) room.setBotCount(socket.id, count);
     });
 
-    // Host: Maçı Başlat (Spawn aşamasına geç)
+    socket.on('set_bot_aggression', (val) => {
+        const room = rooms.get(socketRoom.get(socket.id));
+        if (room) room.setBotAggression(socket.id, val);
+    });
+
     socket.on('start_game', () => {
         const room = rooms.get(socketRoom.get(socket.id));
         if (room) room.startSpawnPhase(socket.id);
     });
 
-    // Host: Spawn geri sayımını atla
     socket.on('skip_spawn', () => {
         const room = rooms.get(socketRoom.get(socket.id));
         if (room) room.skipSpawnPhase(socket.id);
     });
 
-    // Host: Lobiye dön (Tekrar Oyna)
     socket.on('return_lobby', () => {
         const room = rooms.get(socketRoom.get(socket.id));
         if (room) room.returnToLobby(socket.id);
     });
 
-    // Oyun İçi Komut 1: Başlangıç Noktası Seçimi
     socket.on('spawn_point', ({ x, y } = {}) => {
         const room = rooms.get(socketRoom.get(socket.id));
         if (room) room.handleSpawnPoint(socket.id, x, y);
     });
 
-    // Oyun İçi Komut 2: Kara Saldırısı / Genişleme
     socket.on('attack', ({ targetId, pct } = {}) => {
         const room = rooms.get(socketRoom.get(socket.id));
         if (room) room.handleAttackCommand(socket.id, targetId, pct);
     });
 
-    // Oyun İçi Komut 3: Deniz Nakil Teknesi
     socket.on('boat', ({ x, y, pct } = {}) => {
         const room = rooms.get(socketRoom.get(socket.id));
         if (room) room.handleBoatCommand(socket.id, x, y, pct);
@@ -1950,7 +2123,7 @@ io.on('connection', (socket) => {
     });
 });
 
-// Sabit 12 Hz Sunucu Simülasyon Döngüsü + Boş Oda Bellek Temizliği
+// Sabit 14 Hz Sunucu Simülasyon Döngüsü + Boş Oda Temizliği
 setInterval(() => {
     const now = Date.now();
     for (const [code, room] of rooms.entries()) {
@@ -1963,5 +2136,5 @@ setInterval(() => {
 }, TICK_MS);
 
 server.listen(PORT, () => {
-    console.log(`[Sunucu] Territorial Arena Online http://localhost:${PORT} adresinde çalışıyor.`);
+    console.log(`[Sunucu] Territorial Arena Online (WebSocket-Only, ${TICK_RATE} Hz) -> http://localhost:${PORT}`);
 });
